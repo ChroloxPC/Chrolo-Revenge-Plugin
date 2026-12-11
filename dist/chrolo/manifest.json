@@ -1,0 +1,14 @@
+{
+  "name": "Chrolo",
+  "description": "Chrolo for Revenge: AI chat & image gen, Quest completer, RPC & game spoofing, Server Cloner, AFK & auto-responders, and utility commands.",
+  "authors": [
+    {
+      "name": "Vaisakhan"
+    }
+  ],
+  "main": "index.js",
+  "vendetta": {
+    "icon": "ic_star_24px"
+  },
+  "hash": "a257add7730dd5a1cc51383bab7b42349d2a351ecd4802fd5edea8517e274ac8"
+}

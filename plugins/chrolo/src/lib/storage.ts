@@ -1,0 +1,226 @@
+import { storage } from "@vendetta/plugin";
+
+export interface AfkLogEntry {
+    id: string;
+    user: string;
+    userId: string;
+    channel: string;
+    guild: string;
+    content: string;
+    time: string;
+}
+
+export interface AutoMsgRule {
+    id: string;
+    channelId: string;
+    message: string;
+    interval: number;
+    unit: "second" | "minute" | "hour" | "day";
+}
+
+export interface TimedMsgRule {
+    id: string;
+    channelId: string;
+    message: string;
+    triggerAt: number;
+}
+
+export interface MirrorRule {
+    sourceId: string;
+    targetId: string;
+    mode: "channel" | "webhook";
+    webhook?: string;
+}
+
+export interface WelcomerRule {
+    channelId: string;
+    textMessage: string;
+}
+
+export interface ChroloStorage {
+    masterEnabled: boolean;
+    prefix: string;
+    allowSelfOnly: boolean;
+    allowedUsers: string[];
+    utilities: {
+        calculator: boolean;
+        currency: boolean;
+        ip: boolean;
+        igFix: boolean;
+        ytFix: boolean;
+        chatPrefixCommands: boolean;
+    };
+    afk: {
+        isOn: boolean;
+        reason: string;
+        logsEnabled: boolean;
+        startTime: number;
+        logs: AfkLogEntry[];
+    };
+    ai: {
+        global: boolean;
+        enabledServers: string[];
+        enabledChannels: string[];
+        dmUsers: string[];
+        enabledGroups: string[];
+        enabledGroupsMention: string[];
+        freeWillChannels: string[];
+        aiName: string;
+        backstory: string;
+        personality: string;
+        rules: string;
+        bannedWords: string[];
+        disablePing: boolean;
+        blockedUsers: string[];
+        endpoint: string;
+        model: string;
+        apiKey: string;
+        nvidiaApiKey: string;
+        history: Record<string, Array<{ role: "user" | "assistant"; content: string }>>;
+    };
+    rpc: {
+        enabled: boolean;
+        type: number;
+        name: string;
+        applicationId: string;
+        details: string;
+        state: string;
+        largeImage: string;
+        largeText: string;
+        smallImage: string;
+        smallText: string;
+        button1Text: string;
+        button1Url: string;
+        button2Text: string;
+        button2Url: string;
+        enableProgressBar: boolean;
+        startTimestamp: number;
+        endTimestamp: number;
+        gameSpoofing: boolean;
+        selectedGame: string;
+    };
+    reactions: {
+        global: boolean;
+        enabledServers: string[];
+        enabledChannels: string[];
+        textTriggers: Record<string, string[]>;
+        userTriggers: Record<string, string[]>;
+    };
+    clipboard: {
+        triggers: Record<string, string>;
+    };
+    autoMsg: AutoMsgRule[];
+    timedMsg: TimedMsgRule[];
+    mirrors: Record<string, MirrorRule>;
+    welcomer: Record<string, WelcomerRule>;
+    qr: Record<string, { img: string; id?: string }>;
+}
+
+const DEFAULT_AI = {
+    global: false,
+    enabledServers: [] as string[],
+    enabledChannels: [] as string[],
+    dmUsers: [] as string[],
+    enabledGroups: [] as string[],
+    enabledGroupsMention: [] as string[],
+    freeWillChannels: [] as string[],
+    aiName: "Chrolo",
+    backstory: "You are Chrolo, a helpful and witty AI assistant.",
+    personality: "Friendly, helpful, and sometimes sarcastic.",
+    rules: "Keep responses concise. Do not ping @everyone.",
+    bannedWords: ["age", "year old", "y/o", "birth"],
+    disablePing: false,
+    blockedUsers: [] as string[],
+    endpoint: "https://opencode.ai/zen/v1/chat/completions",
+    model: "deepseek-v4-flash-free",
+    apiKey: "",
+    nvidiaApiKey: "",
+    history: {} as Record<string, Array<{ role: "user" | "assistant"; content: string }>>,
+};
+
+export function initStorage(): ChroloStorage {
+    if (storage.masterEnabled === undefined) storage.masterEnabled = true;
+    if (storage.prefix === undefined) storage.prefix = "!";
+    if (storage.allowSelfOnly === undefined) storage.allowSelfOnly = true;
+    if (!Array.isArray(storage.allowedUsers)) storage.allowedUsers = [];
+
+    storage.utilities = {
+        calculator: true,
+        currency: true,
+        ip: true,
+        igFix: true,
+        ytFix: true,
+        chatPrefixCommands: false,
+        ...(storage.utilities || {}),
+    };
+
+    storage.afk = {
+        isOn: false,
+        reason: "I'm currently AFK.",
+        logsEnabled: false,
+        startTime: 0,
+        logs: [],
+        ...(storage.afk || {}),
+    };
+
+    storage.ai = {
+        ...DEFAULT_AI,
+        ...(storage.ai || {}),
+    };
+
+    storage.rpc = {
+        enabled: false,
+        type: 0,
+        name: "Chrolo",
+        applicationId: "",
+        details: "",
+        state: "",
+        largeImage: "",
+        largeText: "",
+        smallImage: "",
+        smallText: "",
+        button1Text: "",
+        button1Url: "",
+        button2Text: "",
+        button2Url: "",
+        enableProgressBar: false,
+        startTimestamp: 0,
+        endTimestamp: 0,
+        gameSpoofing: false,
+        selectedGame: "none",
+        ...(storage.rpc || {}),
+    };
+
+    storage.reactions = {
+        global: false,
+        enabledServers: [],
+        enabledChannels: [],
+        textTriggers: {},
+        userTriggers: {},
+        ...(storage.reactions || {}),
+    };
+
+    storage.clipboard = {
+        triggers: {},
+        ...(storage.clipboard || {}),
+    };
+
+    if (!Array.isArray(storage.autoMsg)) storage.autoMsg = [];
+    if (!Array.isArray(storage.timedMsg)) storage.timedMsg = [];
+    if (!storage.mirrors || typeof storage.mirrors !== "object") storage.mirrors = {};
+    if (!storage.welcomer || typeof storage.welcomer !== "object") storage.welcomer = {};
+    if (!storage.qr || typeof storage.qr !== "object") storage.qr = {};
+
+    return storage as ChroloStorage;
+}
+
+export function getStorage(): ChroloStorage {
+    return storage as ChroloStorage;
+}
+
+export function isUserAllowed(userId: string, selfId?: string): boolean {
+    const s = getStorage();
+    if (selfId && userId === selfId) return true;
+    if (s.allowSelfOnly) return false;
+    return s.allowedUsers.includes(userId);
+}
