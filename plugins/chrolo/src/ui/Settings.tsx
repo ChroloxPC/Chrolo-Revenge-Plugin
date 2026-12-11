@@ -190,18 +190,39 @@ function FieldInput({
     keyboardType?: "default" | "numeric";
     multiline?: boolean;
 }) {
+    const initial = value ?? "";
+    const [local, setLocal] = React.useState(initial);
+    const lastPropRef = React.useRef(initial);
+    const lastWrittenRef = React.useRef(initial);
+
+    React.useEffect(() => {
+        const propVal = value ?? "";
+        if (propVal !== lastPropRef.current) {
+            lastPropRef.current = propVal;
+            if (propVal !== lastWrittenRef.current) {
+                lastWrittenRef.current = propVal;
+                setLocal(propVal);
+            }
+        }
+    }, [value]);
+
     return (
         <View style={{ marginBottom: 10 }}>
             <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "600", marginBottom: 5 }}>{label}</Text>
             <TextInput
-                value={value ?? ""}
+                value={local}
+                editable={true}
                 placeholder={placeholder || ""}
                 placeholderTextColor="#5C606B"
                 keyboardType={keyboardType}
                 multiline={multiline}
                 autoCapitalize="none"
                 autoCorrect={false}
-                onChangeText={onChange}
+                onChangeText={(next: string) => {
+                    lastWrittenRef.current = next;
+                    setLocal(next);
+                    onChange(next);
+                }}
                 style={{
                     backgroundColor: COLORS.inputBg,
                     color: COLORS.text,
@@ -389,7 +410,11 @@ export default function Settings() {
             : `${ACTIVITY_TYPES.find((t) => t.value === s.rpc.type)?.label || "Playing"} ${s.rpc.name || "Chrolo"}`;
 
     return (
-        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 32 }}>
+        <ScrollView
+            style={{ flex: 1 }}
+            contentContainerStyle={{ paddingBottom: 32 }}
+            keyboardShouldPersistTaps="handled"
+        >
             {/* Stylish Header Banner */}
             <View
                 style={{
@@ -988,10 +1013,8 @@ export default function Settings() {
                                 const meta = AI_PROVIDERS.find((p) => p.id === val);
                                 s.ai.fastProvider = val;
                                 if (meta) {
-                                    if (!s.ai.fastBaseUrl || AI_PROVIDERS.some((p) => p.defaultBaseUrl === s.ai.fastBaseUrl)) {
-                                        s.ai.fastBaseUrl = meta.defaultBaseUrl;
-                                    }
-                                    if (meta.defaultModel && (!s.ai.fastModel || AI_PROVIDERS.some((p) => p.defaultModel === s.ai.fastModel))) {
+                                    s.ai.fastBaseUrl = meta.defaultBaseUrl;
+                                    if (meta.defaultModel) {
                                         s.ai.fastModel = meta.defaultModel;
                                     }
                                 }
@@ -1088,8 +1111,11 @@ export default function Settings() {
                                 onSelect={(val) => {
                                     const meta = AI_PROVIDERS.find((p) => p.id === val);
                                     s.ai.deepProvider = val;
-                                    if (meta && (!s.ai.deepBaseUrl || AI_PROVIDERS.some((p) => p.defaultBaseUrl === s.ai.deepBaseUrl))) {
+                                    if (meta) {
                                         s.ai.deepBaseUrl = meta.defaultBaseUrl;
+                                        if (meta.defaultModel && (!s.ai.deepModel || AI_PROVIDERS.some((p) => p.defaultModel === s.ai.deepModel))) {
+                                            s.ai.deepModel = meta.defaultModel;
+                                        }
                                     }
                                     forceUpdate();
                                 }}
@@ -1116,6 +1142,16 @@ export default function Settings() {
                                 placeholder="Custom Deep endpoint URL"
                                 onChange={(v) => {
                                     s.ai.deepBaseUrl = v;
+                                }}
+                            />
+                            <ActionButton
+                                title="Disable Deep Model"
+                                color="#4E5058"
+                                onPress={() => {
+                                    s.ai.deepModel = "";
+                                    s.ai.deepBaseUrl = "";
+                                    forceUpdate();
+                                    showToast("Deep model cleared");
                                 }}
                             />
                             <ActionButton

@@ -230,6 +230,14 @@ async function fetchImageAsBase64(url: string): Promise<{ mimeType: string; data
     }
 }
 
+function normalizeOpenAiEndpoint(rawBaseUrl: string): string {
+    const clean = rawBaseUrl.trim().replace(/\/+$/, "");
+    if (!clean) return "";
+    if (/\/chat\/completions$/i.test(clean)) return clean;
+    if (/:11434$/i.test(clean)) return `${clean}/v1/chat/completions`;
+    return `${clean}/chat/completions`;
+}
+
 async function invokeGemini(
     spec: ResolvedModelSpec,
     systemPrompt: string,
@@ -238,7 +246,11 @@ async function invokeGemini(
     imageUrls: string[],
     enableSearch: boolean
 ): Promise<string> {
-    const endpoint = `${spec.baseUrl}/models/${encodeURIComponent(spec.modelId)}:generateContent?key=${encodeURIComponent(spec.apiKey)}`;
+    if (!spec.apiKey) {
+        throw new Error(`API key is required for Google Gemini (${spec.tier}).`);
+    }
+    const modelName = spec.modelId.replace(/^models\//i, "");
+    const endpoint = `${spec.baseUrl}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(spec.apiKey)}`;
     const contents: any[] = history.map((m) => ({
         role: m.role === "assistant" ? "model" : "user",
         parts: [{ text: m.content }],
@@ -253,20 +265,39 @@ async function invokeGemini(
     }
     contents.push({ role: "user", parts: userParts });
 
-    const body: Record<string, any> = {
-        system_instruction: { parts: [{ text: systemPrompt }] },
-        contents,
-        generationConfig: { temperature: 0.9, maxOutputTokens: 4096 },
-    };
-    if (enableSearch) {
-        body.tools = [{ google_search: {} }];
-    }
+    const useGrounding = enableSearch && !modelName.toLowerCase().includes("gemma");
 
-    const res = await fetch(endpoint, {
+    const buildBody = (withTools: boolean): Record<string, any> => {
+        const body: Record<string, any> = {
+            system_instruction: { parts: [{ text: systemPrompt }] },
+            contents,
+            generationConfig: { temperature: 0.9, maxOutputTokens: 4096 },
+        };
+        if (withTools) {
+            body.tools = [{ google_search: {} }];
+        }
+        return body;
+    };
+
+    let res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify(buildBody(useGrounding)),
     });
+
+    if (!res.ok && useGrounding && res.status === 400) {
+        const errText = await res.text().catch(() => "");
+        if (/tool|search|grounding/i.test(errText)) {
+            res = await fetch(endpoint, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(buildBody(false)),
+            });
+        } else {
+            throw new Error(`Gemini HTTP 400: ${errText.slice(0, 140)}`);
+        }
+    }
+
     if (!res.ok) {
         const err = await res.text().catch(() => "");
         throw new Error(`Gemini HTTP ${res.status}: ${err.slice(0, 140)}`);
@@ -283,6 +314,9 @@ async function invokeAnthropic(
     userPrompt: string,
     imageUrls: string[]
 ): Promise<string> {
+    if (!spec.apiKey) {
+        throw new Error(`API key is required for Anthropic (${spec.tier}).`);
+    }
     const endpoint = spec.baseUrl.endsWith("/messages") ? spec.baseUrl : `${spec.baseUrl}/messages`;
     const messages: any[] = history.map((m) => ({
         role: m.role,
@@ -336,12 +370,10 @@ async function invokeOpenAiCompat(
     userPrompt: string,
     imageUrls: string[]
 ): Promise<string> {
-    if (!spec.baseUrl) {
+    const endpoint = normalizeOpenAiEndpoint(spec.baseUrl);
+    if (!endpoint) {
         throw new Error(`Base URL is missing for provider "${spec.provider}".`);
     }
-    const endpoint = spec.baseUrl.endsWith("/chat/completions")
-        ? spec.baseUrl
-        : `${spec.baseUrl}/chat/completions`;
 
     const userMsgContent: any =
         imageUrls.length > 0
@@ -393,7 +425,7 @@ async function callSpec(
     imageUrls: string[],
     geminiSearch: boolean
 ): Promise<string> {
-    if (spec.provider === "google" && spec.baseUrl.includes("generativelanguage.googleapis.com")) {
+    if (spec.provider === "google" && spec.baseUrl.includes("generativelanguage.googleapis.com") && !spec.baseUrl.includes("/openai")) {
         return invokeGemini(spec, systemPrompt, history, userPrompt, imageUrls, geminiSearch);
     }
     if (spec.provider === "anthropic" && spec.baseUrl.includes("api.anthropic.com")) {
@@ -518,17 +550,23 @@ export async function generateAiReply(userId: string, prompt: string, options: A
 export async function testAiTier(tier: "fast" | "deep"): Promise<string> {
     const start = Date.now();
     const spec = resolveTierSpec(tier);
-    if (!spec) throw new Error(`No ${tier} model configured.`);
+    if (!spec) {
+        throw new Error(
+            tier === "deep"
+                ? "Deep Model ID is empty. Pick a Deep provider or enter a Deep Model ID first."
+                : "Fast Model ID is empty. Pick a Fast provider or enter a Fast Model ID."
+        );
+    }
     const reply = await callSpec(
         spec,
-        "Reply with a brief 1-sentence confirmation that you are online.",
+        "Reply briefly with 'OK' and your model name.",
         [],
-        "Ping test",
+        "Say OK to confirm connection.",
         [],
         false
     );
     const ms = Date.now() - start;
-    return `${spec.provider}:${spec.modelId} (${ms}ms): ${(reply || "OK").slice(0, 100)}`;
+    return `${spec.provider}:${spec.modelId} (${ms}ms): ${(reply || "OK").slice(0, 120)}`;
 }
 
 export async function generateNvidiaImage(prompt: string, channelId: string): Promise<void> {

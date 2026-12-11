@@ -735,8 +735,22 @@ async function fetchImageAsBase64(url) {
         return null;
     }
 }
+function normalizeOpenAiEndpoint(rawBaseUrl) {
+    const clean = rawBaseUrl.trim().replace(/\/+$/, "");
+    if (!clean)
+        return "";
+    if (/\/chat\/completions$/i.test(clean))
+        return clean;
+    if (/:11434$/i.test(clean))
+        return `${clean}/v1/chat/completions`;
+    return `${clean}/chat/completions`;
+}
 async function invokeGemini(spec, systemPrompt, history, userPrompt, imageUrls, enableSearch) {
-    const endpoint = `${spec.baseUrl}/models/${encodeURIComponent(spec.modelId)}:generateContent?key=${encodeURIComponent(spec.apiKey)}`;
+    if (!spec.apiKey) {
+        throw new Error(`API key is required for Google Gemini (${spec.tier}).`);
+    }
+    const modelName = spec.modelId.replace(/^models\//i, "");
+    const endpoint = `${spec.baseUrl}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(spec.apiKey)}`;
     const contents = history.map((m) => ({
         role: m.role === "assistant" ? "model" : "user",
         parts: [{ text: m.content }],
@@ -749,19 +763,36 @@ async function invokeGemini(spec, systemPrompt, history, userPrompt, imageUrls, 
         }
     }
     contents.push({ role: "user", parts: userParts });
-    const body = {
-        system_instruction: { parts: [{ text: systemPrompt }] },
-        contents,
-        generationConfig: { temperature: 0.9, maxOutputTokens: 4096 },
+    const useGrounding = enableSearch && !modelName.toLowerCase().includes("gemma");
+    const buildBody = (withTools) => {
+        const body = {
+            system_instruction: { parts: [{ text: systemPrompt }] },
+            contents,
+            generationConfig: { temperature: 0.9, maxOutputTokens: 4096 },
+        };
+        if (withTools) {
+            body.tools = [{ google_search: {} }];
+        }
+        return body;
     };
-    if (enableSearch) {
-        body.tools = [{ google_search: {} }];
-    }
-    const res = await fetch(endpoint, {
+    let res = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify(buildBody(useGrounding)),
     });
+    if (!res.ok && useGrounding && res.status === 400) {
+        const errText = await res.text().catch(() => "");
+        if (/tool|search|grounding/i.test(errText)) {
+            res = await fetch(endpoint, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(buildBody(false)),
+            });
+        }
+        else {
+            throw new Error(`Gemini HTTP 400: ${errText.slice(0, 140)}`);
+        }
+    }
     if (!res.ok) {
         const err = await res.text().catch(() => "");
         throw new Error(`Gemini HTTP ${res.status}: ${err.slice(0, 140)}`);
@@ -771,6 +802,9 @@ async function invokeGemini(spec, systemPrompt, history, userPrompt, imageUrls, 
     return parts.map((p) => p.text || "").join("").trim();
 }
 async function invokeAnthropic(spec, systemPrompt, history, userPrompt, imageUrls) {
+    if (!spec.apiKey) {
+        throw new Error(`API key is required for Anthropic (${spec.tier}).`);
+    }
     const endpoint = spec.baseUrl.endsWith("/messages") ? spec.baseUrl : `${spec.baseUrl}/messages`;
     const messages = history.map((m) => ({
         role: m.role,
@@ -814,12 +848,10 @@ async function invokeAnthropic(spec, systemPrompt, history, userPrompt, imageUrl
         .trim();
 }
 async function invokeOpenAiCompat(spec, systemPrompt, history, userPrompt, imageUrls) {
-    if (!spec.baseUrl) {
+    const endpoint = normalizeOpenAiEndpoint(spec.baseUrl);
+    if (!endpoint) {
         throw new Error(`Base URL is missing for provider "${spec.provider}".`);
     }
-    const endpoint = spec.baseUrl.endsWith("/chat/completions")
-        ? spec.baseUrl
-        : `${spec.baseUrl}/chat/completions`;
     const userMsgContent = imageUrls.length > 0
         ? [
             { type: "text", text: userPrompt },
@@ -857,7 +889,7 @@ async function invokeOpenAiCompat(spec, systemPrompt, history, userPrompt, image
     return raw.replace(/<think>[\s\S]*?(?:<\/think>|$)\s*/gi, "").trim();
 }
 async function callSpec(spec, systemPrompt, history, userPrompt, imageUrls, geminiSearch) {
-    if (spec.provider === "google" && spec.baseUrl.includes("generativelanguage.googleapis.com")) {
+    if (spec.provider === "google" && spec.baseUrl.includes("generativelanguage.googleapis.com") && !spec.baseUrl.includes("/openai")) {
         return invokeGemini(spec, systemPrompt, history, userPrompt, imageUrls, geminiSearch);
     }
     if (spec.provider === "anthropic" && spec.baseUrl.includes("api.anthropic.com")) {
@@ -968,11 +1000,14 @@ async function generateAiReply(userId, prompt, options = {}) {
 async function testAiTier(tier) {
     const start = Date.now();
     const spec = resolveTierSpec(tier);
-    if (!spec)
-        throw new Error(`No ${tier} model configured.`);
-    const reply = await callSpec(spec, "Reply with a brief 1-sentence confirmation that you are online.", [], "Ping test", [], false);
+    if (!spec) {
+        throw new Error(tier === "deep"
+            ? "Deep Model ID is empty. Pick a Deep provider or enter a Deep Model ID first."
+            : "Fast Model ID is empty. Pick a Fast provider or enter a Fast Model ID.");
+    }
+    const reply = await callSpec(spec, "Reply briefly with 'OK' and your model name.", [], "Say OK to confirm connection.", [], false);
     const ms = Date.now() - start;
-    return `${spec.provider}:${spec.modelId} (${ms}ms): ${(reply || "OK").slice(0, 100)}`;
+    return `${spec.provider}:${spec.modelId} (${ms}ms): ${(reply || "OK").slice(0, 120)}`;
 }
 async function generateNvidiaImage(prompt, channelId) {
     const apiKey = getStorage().ai.nvidiaApiKey?.trim();
@@ -3001,9 +3036,27 @@ function ToggleRow({ label, subLabel, value, onValueChange, accent = COLORS.acce
                 } }))));
 }
 function FieldInput({ label, value, placeholder, onChange, keyboardType = "default", multiline = false, }) {
+    const initial = value ?? "";
+    const [local, setLocal] = common.React.useState(initial);
+    const lastPropRef = common.React.useRef(initial);
+    const lastWrittenRef = common.React.useRef(initial);
+    common.React.useEffect(() => {
+        const propVal = value ?? "";
+        if (propVal !== lastPropRef.current) {
+            lastPropRef.current = propVal;
+            if (propVal !== lastWrittenRef.current) {
+                lastWrittenRef.current = propVal;
+                setLocal(propVal);
+            }
+        }
+    }, [value]);
     return (common.React.createElement(View, { style: { marginBottom: 10 } },
         common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "600", marginBottom: 5 } }, label),
-        common.React.createElement(TextInput, { value: value ?? "", placeholder: placeholder || "", placeholderTextColor: "#5C606B", keyboardType: keyboardType, multiline: multiline, autoCapitalize: "none", autoCorrect: false, onChangeText: onChange, style: {
+        common.React.createElement(TextInput, { value: local, editable: true, placeholder: placeholder || "", placeholderTextColor: "#5C606B", keyboardType: keyboardType, multiline: multiline, autoCapitalize: "none", autoCorrect: false, onChangeText: (next) => {
+                lastWrittenRef.current = next;
+                setLocal(next);
+                onChange(next);
+            }, style: {
                 backgroundColor: COLORS.inputBg,
                 color: COLORS.text,
                 borderRadius: 10,
@@ -3113,7 +3166,7 @@ function Settings() {
             : s.rpc.spoofEnabled && s.rpc.spoofType !== "none"
                 ? `${s.rpc.name || "Chrolo"} • Spoofing ${s.rpc.spoofType.toUpperCase()}`
                 : `${ACTIVITY_TYPES.find((t) => t.value === s.rpc.type)?.label || "Playing"} ${s.rpc.name || "Chrolo"}`;
-    return (common.React.createElement(ScrollView, { style: { flex: 1 }, contentContainerStyle: { paddingBottom: 32 } },
+    return (common.React.createElement(ScrollView, { style: { flex: 1 }, contentContainerStyle: { paddingBottom: 32 }, keyboardShouldPersistTaps: "handled" },
         common.React.createElement(View, { style: {
                 margin: 12,
                 padding: 16,
@@ -3402,10 +3455,8 @@ function Settings() {
                         const meta = AI_PROVIDERS.find((p) => p.id === val);
                         s.ai.fastProvider = val;
                         if (meta) {
-                            if (!s.ai.fastBaseUrl || AI_PROVIDERS.some((p) => p.defaultBaseUrl === s.ai.fastBaseUrl)) {
-                                s.ai.fastBaseUrl = meta.defaultBaseUrl;
-                            }
-                            if (meta.defaultModel && (!s.ai.fastModel || AI_PROVIDERS.some((p) => p.defaultModel === s.ai.fastModel))) {
+                            s.ai.fastBaseUrl = meta.defaultBaseUrl;
+                            if (meta.defaultModel) {
                                 s.ai.fastModel = meta.defaultModel;
                             }
                         }
@@ -3452,8 +3503,11 @@ function Settings() {
                     common.React.createElement(ChipRow, { label: "Deep Provider", options: AI_PROVIDERS.map((p) => ({ value: p.id, label: p.label })), selected: s.ai.deepProvider, onSelect: (val) => {
                             const meta = AI_PROVIDERS.find((p) => p.id === val);
                             s.ai.deepProvider = val;
-                            if (meta && (!s.ai.deepBaseUrl || AI_PROVIDERS.some((p) => p.defaultBaseUrl === s.ai.deepBaseUrl))) {
+                            if (meta) {
                                 s.ai.deepBaseUrl = meta.defaultBaseUrl;
+                                if (meta.defaultModel && (!s.ai.deepModel || AI_PROVIDERS.some((p) => p.defaultModel === s.ai.deepModel))) {
+                                    s.ai.deepModel = meta.defaultModel;
+                                }
                             }
                             forceUpdate();
                         } }),
@@ -3465,6 +3519,12 @@ function Settings() {
                         } }),
                     common.React.createElement(FieldInput, { label: "Deep Base URL (Optional Override)", value: s.ai.deepBaseUrl, placeholder: "Custom Deep endpoint URL", onChange: (v) => {
                             s.ai.deepBaseUrl = v;
+                        } }),
+                    common.React.createElement(ActionButton, { title: "Disable Deep Model", color: "#4E5058", onPress: () => {
+                            s.ai.deepModel = "";
+                            s.ai.deepBaseUrl = "";
+                            forceUpdate();
+                            toasts.showToast("Deep model cleared");
                         } }),
                     common.React.createElement(ActionButton, { title: "Test Deep Model", color: "#EC4899", onPress: () => {
                             setAiTestOut("Testing Deep model...");
