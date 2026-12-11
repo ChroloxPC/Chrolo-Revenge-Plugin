@@ -1,53 +1,534 @@
-import { getStorage } from "../lib/storage";
-import { getCurrentUserId, getRestAPI, sendChannelMessage, sendTyping } from "../lib/discord";
+import { AiProviderId, getStorage } from "../lib/storage";
+import { getCurrentUserId, getGuildStore, getRestAPI, sendChannelMessage, sendTyping } from "../lib/discord";
 
-const IGNORED_TYPES = new Set([1, 2, 3, 4, 5, 6]); // RECIPIENT_ADD/REMOVE, CALL, CHANNEL_NAME/ICON_CHANGE, PINS_ADD
+const IGNORED_TYPES = new Set([1, 2, 3, 4, 5, 6]);
 
-export async function generateAiReply(userId: string, prompt: string): Promise<string> {
-    const s = getStorage();
-    const cfg = s.ai;
+export const AI_PROVIDERS: Array<{
+    id: AiProviderId;
+    label: string;
+    defaultBaseUrl: string;
+    defaultModel: string;
+}> = [
+    { id: "opencode", label: "OpenCode (Free)", defaultBaseUrl: "https://opencode.ai/zen/v1", defaultModel: "deepseek-v4-flash-free" },
+    { id: "openai", label: "OpenAI", defaultBaseUrl: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini" },
+    { id: "google", label: "Google Gemini", defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta", defaultModel: "gemini-2.5-flash" },
+    { id: "anthropic", label: "Anthropic", defaultBaseUrl: "https://api.anthropic.com/v1", defaultModel: "claude-sonnet-4-20250514" },
+    { id: "groq", label: "Groq", defaultBaseUrl: "https://api.groq.com/openai/v1", defaultModel: "llama-3.3-70b-versatile" },
+    { id: "openrouter", label: "OpenRouter", defaultBaseUrl: "https://openrouter.ai/api/v1", defaultModel: "openai/gpt-4o-mini" },
+    { id: "deepseek", label: "DeepSeek", defaultBaseUrl: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat" },
+    { id: "xai", label: "xAI Grok", defaultBaseUrl: "https://api.x.ai/v1", defaultModel: "grok-3-mini" },
+    { id: "mistral", label: "Mistral", defaultBaseUrl: "https://api.mistral.ai/v1", defaultModel: "mistral-small-latest" },
+    { id: "nvidia", label: "Nvidia NIM", defaultBaseUrl: "https://integrate.api.nvidia.com/v1", defaultModel: "meta/llama-3.3-70b-instruct" },
+    { id: "ollama", label: "Ollama / Local", defaultBaseUrl: "http://127.0.0.1:11434/v1", defaultModel: "llama3.2" },
+    { id: "custom", label: "Custom URL", defaultBaseUrl: "", defaultModel: "" },
+];
 
-    const history = cfg.history?.[userId] ?? [];
-    const systemMsg = {
-        role: "system",
-        content: `Name: ${cfg.aiName}\nBackstory: ${cfg.backstory}\nPersonality: ${cfg.personality}\nRules: ${cfg.rules}`,
+const PROVIDER_IDS = new Set<string>(AI_PROVIDERS.map((p) => p.id));
+
+interface ResolvedModelSpec {
+    tier: "fast" | "deep";
+    provider: AiProviderId;
+    modelId: string;
+    apiKey: string;
+    baseUrl: string;
+}
+
+export interface AiRequestOptions {
+    forceDeep?: boolean;
+    forceWebSearch?: boolean;
+    imageUrls?: string[];
+    replyContext?: string;
+    senderName?: string;
+    locationLabel?: string;
+    tierOverride?: "fast" | "deep";
+}
+
+export interface AiReplyResult {
+    text: string;
+    tier: "fast" | "deep";
+    modelLabel: string;
+    usedFallback: boolean;
+}
+
+function getProviderMeta(id: AiProviderId) {
+    return AI_PROVIDERS.find((p) => p.id === id) || AI_PROVIDERS[0];
+}
+
+function resolveTierSpec(tier: "fast" | "deep"): ResolvedModelSpec | null {
+    const cfg = getStorage().ai;
+    const rawProvider = tier === "fast" ? cfg.fastProvider : cfg.deepProvider;
+    const rawModel = (tier === "fast" ? cfg.fastModel || cfg.model : cfg.deepModel)?.trim() || "";
+    const rawKey = (tier === "fast" ? cfg.fastApiKey || cfg.apiKey : cfg.deepApiKey || cfg.fastApiKey || cfg.apiKey)?.trim() || "";
+    const rawBase = (tier === "fast" ? cfg.fastBaseUrl || "" : cfg.deepBaseUrl || "").trim();
+
+    if (!rawModel && tier === "deep") return null;
+
+    // Support Dango-style "provider:model_id" prefix (e.g. "google:gemini-2.5-flash")
+    let provider: AiProviderId = rawProvider || "opencode";
+    let modelId = rawModel;
+    const colonIdx = rawModel.indexOf(":");
+    if (colonIdx > 0) {
+        const prefix = rawModel.slice(0, colonIdx).toLowerCase();
+        if (PROVIDER_IDS.has(prefix)) {
+            provider = prefix as AiProviderId;
+            modelId = rawModel.slice(colonIdx + 1).trim();
+        }
+    }
+
+    const meta = getProviderMeta(provider);
+    let baseUrl = rawBase || meta.defaultBaseUrl;
+    if (!rawBase && tier === "fast" && provider === "opencode" && cfg.endpoint) {
+        baseUrl = cfg.endpoint.replace(/\/chat\/completions\/?$/i, "");
+    }
+
+    if (!modelId) modelId = meta.defaultModel;
+    if (!modelId) return null;
+
+    return {
+        tier,
+        provider,
+        modelId,
+        apiKey: rawKey,
+        baseUrl: baseUrl.replace(/\/+$/, ""),
     };
+}
 
-    const messages = [systemMsg, ...history, { role: "user", content: prompt }];
+function classifyComplexity(content: string, historyLen: number): "fast" | "deep" {
+    const text = content.trim();
+    if (text.startsWith("!!")) return "deep";
+
+    let score = 0;
+    if (text.length > 220) score += 2;
+    if (text.length > 500) score += 2;
+    if (/```[\s\S]+```/.test(text)) score += 3;
+    if (/\b(explain|analyze|compare|architecture|debug|refactor|prove|algorithm|optimize|step[- ]by[- ]step|why does)\b/i.test(text)) {
+        score += 2;
+    }
+    if ((text.match(/\?/g) || []).length >= 2) score += 1;
+    if (historyLen >= 6 && text.length > 120) score += 1;
+
+    return score >= 3 ? "deep" : "fast";
+}
+
+function needsWebSearch(text: string): boolean {
+    return /\b(latest|today|current|news|price of|weather|score|who won|2025|2026|release date|search|look up|what happened)\b/i.test(
+        text
+    );
+}
+
+function extractUrls(text: string): string[] {
+    const matches = text.match(/https?:\/\/[^\s<>)\]]+/gi) || [];
+    return Array.from(new Set(matches)).slice(0, 2);
+}
+
+function stripHtml(html: string): string {
+    return html
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/g, " ")
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+async function fetchWebsiteSnippets(urls: string[]): Promise<string> {
+    const parts: string[] = [];
+    for (const url of urls) {
+        try {
+            const res = await fetch(url, { headers: { Accept: "text/html,application/json,text/plain" } });
+            if (!res.ok) continue;
+            const raw = await res.text();
+            const clean = stripHtml(raw).slice(0, 3500);
+            if (clean) {
+                parts.push(`[URL Content: ${url}]\n${clean}`);
+            }
+        } catch {
+            // ignore unreachable URLs
+        }
+    }
+    return parts.join("\n\n");
+}
+
+async function searchDuckDuckGo(query: string): Promise<string> {
+    try {
+        const cleanQuery = query.replace(/^!!\s*/, "").slice(0, 220);
+        const res = await fetch(
+            `https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&format=json&no_html=1&skip_disambig=1`
+        );
+        if (res.ok) {
+            const data = await res.json();
+            const snippets: string[] = [];
+            if (data?.AbstractText) snippets.push(`Summary: ${data.AbstractText} (${data.AbstractURL || ""})`);
+            if (Array.isArray(data?.RelatedTopics)) {
+                for (const item of data.RelatedTopics.slice(0, 4)) {
+                    if (item?.Text) snippets.push(`- ${item.Text}`);
+                }
+            }
+            if (snippets.length > 0) {
+                return `[DuckDuckGo Search]\n${snippets.join("\n")}`;
+            }
+        }
+
+        // Fallback to DuckDuckGo HTML lite
+        const htmlRes = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`);
+        if (!htmlRes.ok) return "";
+        const html = await htmlRes.text();
+        const matches = [...html.matchAll(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi)]
+            .slice(0, 4)
+            .map((m) => `- ${stripHtml(m[1])}`)
+            .filter((s) => s.length > 4);
+        return matches.length ? `[DuckDuckGo Web Results]\n${matches.join("\n")}` : "";
+    } catch {
+        return "";
+    }
+}
+
+async function searchBrave(query: string, apiKey: string): Promise<string> {
+    if (!apiKey) return "";
+    try {
+        const cleanQuery = query.replace(/^!!\s*/, "").slice(0, 220);
+        const res = await fetch(
+            `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(cleanQuery)}&count=5`,
+            {
+                headers: {
+                    Accept: "application/json",
+                    "X-Subscription-Token": apiKey,
+                },
+            }
+        );
+        if (!res.ok) return "";
+        const data = await res.json();
+        const results = (data?.web?.results || [])
+            .slice(0, 5)
+            .map((r: any) => `- ${r.title}: ${r.description} (${r.url})`);
+        return results.length ? `[Brave Search Results]\n${results.join("\n")}` : "";
+    } catch {
+        return "";
+    }
+}
+
+async function fetchImageAsBase64(url: string): Promise<{ mimeType: string; data: string } | null> {
+    try {
+        const res = await fetch(url);
+        if (!res.ok) return null;
+        const blob = await res.blob();
+        const mimeType = blob.type || "image/png";
+        const dataUrl: string | null = await new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : null);
+            reader.onerror = () => resolve(null);
+            reader.readAsDataURL(blob);
+        });
+        if (!dataUrl) return null;
+        const comma = dataUrl.indexOf(",");
+        return comma >= 0 ? { mimeType, data: dataUrl.slice(comma + 1) } : null;
+    } catch {
+        return null;
+    }
+}
+
+async function invokeGemini(
+    spec: ResolvedModelSpec,
+    systemPrompt: string,
+    history: Array<{ role: "user" | "assistant"; content: string }>,
+    userPrompt: string,
+    imageUrls: string[],
+    enableSearch: boolean
+): Promise<string> {
+    const endpoint = `${spec.baseUrl}/models/${encodeURIComponent(spec.modelId)}:generateContent?key=${encodeURIComponent(spec.apiKey)}`;
+    const contents: any[] = history.map((m) => ({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [{ text: m.content }],
+    }));
+
+    const userParts: any[] = [{ text: userPrompt }];
+    for (const url of imageUrls.slice(0, 3)) {
+        const b64 = await fetchImageAsBase64(url);
+        if (b64) {
+            userParts.push({ inlineData: { mimeType: b64.mimeType, data: b64.data } });
+        }
+    }
+    contents.push({ role: "user", parts: userParts });
+
+    const body: Record<string, any> = {
+        system_instruction: { parts: [{ text: systemPrompt }] },
+        contents,
+        generationConfig: { temperature: 0.9, maxOutputTokens: 4096 },
+    };
+    if (enableSearch) {
+        body.tools = [{ google_search: {} }];
+    }
+
+    const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+        const err = await res.text().catch(() => "");
+        throw new Error(`Gemini HTTP ${res.status}: ${err.slice(0, 140)}`);
+    }
+    const data = await res.json();
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    return parts.map((p: any) => p.text || "").join("").trim();
+}
+
+async function invokeAnthropic(
+    spec: ResolvedModelSpec,
+    systemPrompt: string,
+    history: Array<{ role: "user" | "assistant"; content: string }>,
+    userPrompt: string,
+    imageUrls: string[]
+): Promise<string> {
+    const endpoint = spec.baseUrl.endsWith("/messages") ? spec.baseUrl : `${spec.baseUrl}/messages`;
+    const messages: any[] = history.map((m) => ({
+        role: m.role,
+        content: m.content,
+    }));
+
+    const userContent: any[] = [{ type: "text", text: userPrompt }];
+    for (const url of imageUrls.slice(0, 3)) {
+        const b64 = await fetchImageAsBase64(url);
+        if (b64) {
+            userContent.push({
+                type: "image",
+                source: { type: "base64", media_type: b64.mimeType, data: b64.data },
+            });
+        }
+    }
+    messages.push({ role: "user", content: userContent });
+
+    const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            "x-api-key": spec.apiKey,
+            "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify({
+            model: spec.modelId,
+            max_tokens: 4096,
+            system: systemPrompt,
+            messages,
+        }),
+    });
+
+    if (!res.ok) {
+        const err = await res.text().catch(() => "");
+        throw new Error(`Anthropic HTTP ${res.status}: ${err.slice(0, 140)}`);
+    }
+    const data = await res.json();
+    const blocks = Array.isArray(data?.content) ? data.content : [];
+    return blocks
+        .filter((b: any) => b?.type === "text")
+        .map((b: any) => b.text)
+        .join("\n")
+        .trim();
+}
+
+async function invokeOpenAiCompat(
+    spec: ResolvedModelSpec,
+    systemPrompt: string,
+    history: Array<{ role: "user" | "assistant"; content: string }>,
+    userPrompt: string,
+    imageUrls: string[]
+): Promise<string> {
+    if (!spec.baseUrl) {
+        throw new Error(`Base URL is missing for provider "${spec.provider}".`);
+    }
+    const endpoint = spec.baseUrl.endsWith("/chat/completions")
+        ? spec.baseUrl
+        : `${spec.baseUrl}/chat/completions`;
+
+    const userMsgContent: any =
+        imageUrls.length > 0
+            ? [
+                  { type: "text", text: userPrompt },
+                  ...imageUrls.slice(0, 3).map((url) => ({ type: "image_url", image_url: { url } })),
+              ]
+            : userPrompt;
+
+    const messages = [
+        { role: "system", content: systemPrompt },
+        ...history,
+        { role: "user", content: userMsgContent },
+    ];
+
     const headers: Record<string, string> = {
         Accept: "application/json",
         "Content-Type": "application/json",
     };
-    if (cfg.apiKey?.trim()) {
-        headers.Authorization = `Bearer ${cfg.apiKey.trim()}`;
+    if (spec.apiKey) {
+        headers.Authorization = `Bearer ${spec.apiKey}`;
     }
 
-    const res = await fetch(cfg.endpoint || "https://opencode.ai/zen/v1/chat/completions", {
+    const res = await fetch(endpoint, {
         method: "POST",
         headers,
         body: JSON.stringify({
-            model: cfg.model || "deepseek-v4-flash-free",
+            model: spec.modelId,
             messages,
-            temperature: 1.0,
-            top_p: 1.0,
+            temperature: 0.9,
             max_tokens: 4096,
         }),
     });
 
     if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        throw new Error(`AI HTTP ${res.status}: ${text.slice(0, 120)}`);
+        const err = await res.text().catch(() => "");
+        throw new Error(`${spec.provider} HTTP ${res.status}: ${err.slice(0, 140)}`);
+    }
+    const data = await res.json();
+    const raw = data?.choices?.[0]?.message?.content || "";
+    return raw.replace(/<think>[\s\S]*?(?:<\/think>|$)\s*/gi, "").trim();
+}
+
+async function callSpec(
+    spec: ResolvedModelSpec,
+    systemPrompt: string,
+    history: Array<{ role: "user" | "assistant"; content: string }>,
+    userPrompt: string,
+    imageUrls: string[],
+    geminiSearch: boolean
+): Promise<string> {
+    if (spec.provider === "google" && spec.baseUrl.includes("generativelanguage.googleapis.com")) {
+        return invokeGemini(spec, systemPrompt, history, userPrompt, imageUrls, geminiSearch);
+    }
+    if (spec.provider === "anthropic" && spec.baseUrl.includes("api.anthropic.com")) {
+        return invokeAnthropic(spec, systemPrompt, history, userPrompt, imageUrls);
+    }
+    return invokeOpenAiCompat(spec, systemPrompt, history, userPrompt, imageUrls);
+}
+
+export async function generateAiReplyDetailed(
+    userId: string,
+    rawPrompt: string,
+    options: AiRequestOptions = {}
+): Promise<AiReplyResult> {
+    const cfg = getStorage().ai;
+    const history = cfg.history?.[userId] ?? [];
+
+    const fastSpec = resolveTierSpec("fast");
+    const deepSpec = resolveTierSpec("deep");
+    if (!fastSpec && !deepSpec) {
+        throw new Error("No AI model configured.");
     }
 
-    const data = await res.json();
-    let reply = data?.choices?.[0]?.message?.content || "";
-    reply = reply.replace(/<think>[\s\S]*?(?:<\/think>|$)\s*/gi, "").trim();
+    let chosenTier: "fast" | "deep" = "fast";
+    if (options.tierOverride) {
+        chosenTier = options.tierOverride;
+    } else if (deepSpec && (options.forceDeep || rawPrompt.trim().startsWith("!!") || (cfg.autoRoute && classifyComplexity(rawPrompt, history.length) === "deep"))) {
+        chosenTier = "deep";
+    }
+    if (chosenTier === "deep" && !deepSpec) chosenTier = "fast";
+    if (chosenTier === "fast" && !fastSpec) chosenTier = "deep";
 
-    if (!reply) return "what you mean?";
+    const primary = (chosenTier === "deep" ? deepSpec : fastSpec)!;
+    const secondary = chosenTier === "deep" ? fastSpec : deepSpec;
 
-    const nextHistory = [...history, { role: "user" as const, content: prompt }, { role: "assistant" as const, content: reply }];
-    cfg.history[userId] = nextHistory.slice(-10);
-    return reply;
+    const cleanPrompt = rawPrompt.trim().replace(/^!!\s*/, "");
+
+    // Gather Dango tool & context enrichments
+    const extraContext: string[] = [];
+    if (options.replyContext) {
+        extraContext.push(options.replyContext);
+    }
+    if (cfg.enableWebsiteTools) {
+        const urls = extractUrls(cleanPrompt);
+        if (urls.length > 0) {
+            const siteText = await fetchWebsiteSnippets(urls);
+            if (siteText) extraContext.push(siteText);
+        }
+    }
+    const shouldSearch = Boolean(options.forceWebSearch) || (needsWebSearch(cleanPrompt) && (cfg.enableBraveSearch || cfg.enableDuckDuckGo));
+    if (shouldSearch) {
+        if (cfg.enableBraveSearch && cfg.braveApiKey) {
+            const braveRes = await searchBrave(cleanPrompt, cfg.braveApiKey);
+            if (braveRes) extraContext.push(braveRes);
+        } else if (cfg.enableDuckDuckGo) {
+            const ddgRes = await searchDuckDuckGo(cleanPrompt);
+            if (ddgRes) extraContext.push(ddgRes);
+        }
+    }
+
+    const systemLines = [
+        `Name: ${cfg.aiName}`,
+        `Backstory: ${cfg.backstory}`,
+        `Personality: ${cfg.personality}`,
+        `Rules: ${cfg.rules}`,
+    ];
+    if (cfg.enableContextualPrompt) {
+        systemLines.push(
+            `Current Time: ${new Date().toLocaleString()}`,
+            options.senderName ? `Talking to: ${options.senderName}` : "",
+            options.locationLabel ? `Location: ${options.locationLabel}` : ""
+        );
+    }
+    const systemPrompt = systemLines.filter(Boolean).join("\n");
+
+    const finalUserPrompt =
+        extraContext.length > 0 ? `${extraContext.join("\n\n")}\n\n[User Message]\n${cleanPrompt}` : cleanPrompt;
+    const imageUrls = cfg.enableVision ? options.imageUrls || [] : [];
+
+    let text = "";
+    let usedSpec = primary;
+    let usedFallback = false;
+
+    try {
+        text = await callSpec(primary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
+    } catch (primaryErr) {
+        if (cfg.fallbackOnError && secondary) {
+            text = await callSpec(secondary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
+            usedSpec = secondary;
+            usedFallback = true;
+        } else {
+            throw primaryErr;
+        }
+    }
+
+    if (!text) text = "what you mean?";
+
+    const limit = Math.max(2, Math.min(30, cfg.maxHistory || 10));
+    const nextHistory = [
+        ...history,
+        { role: "user" as const, content: cleanPrompt },
+        { role: "assistant" as const, content: text },
+    ];
+    cfg.history[userId] = nextHistory.slice(-limit);
+
+    return {
+        text,
+        tier: usedSpec.tier,
+        modelLabel: `${usedSpec.provider}:${usedSpec.modelId}`,
+        usedFallback,
+    };
+}
+
+export async function generateAiReply(userId: string, prompt: string, options: AiRequestOptions = {}): Promise<string> {
+    const res = await generateAiReplyDetailed(userId, prompt, options);
+    const cfg = getStorage().ai;
+    if (cfg.showModelBadge) {
+        return `${res.text}\n-# [${res.tier}${res.usedFallback ? " fallback" : ""}: ${res.modelLabel}]`;
+    }
+    return res.text;
+}
+
+export async function testAiTier(tier: "fast" | "deep"): Promise<string> {
+    const start = Date.now();
+    const spec = resolveTierSpec(tier);
+    if (!spec) throw new Error(`No ${tier} model configured.`);
+    const reply = await callSpec(
+        spec,
+        "Reply with a brief 1-sentence confirmation that you are online.",
+        [],
+        "Ping test",
+        [],
+        false
+    );
+    const ms = Date.now() - start;
+    return `${spec.provider}:${spec.modelId} (${ms}ms): ${(reply || "OK").slice(0, 100)}`;
 }
 
 export async function generateNvidiaImage(prompt: string, channelId: string): Promise<void> {
@@ -109,49 +590,145 @@ export async function generateNvidiaImage(prompt: string, channelId: string): Pr
     });
 }
 
+function splitMessageChunks(text: string, maxLen = 1950): string[] {
+    if (text.length <= maxLen) return [text];
+    const chunks: string[] = [];
+    let rest = text;
+    while (rest.length > maxLen) {
+        let cut = rest.lastIndexOf("\n", maxLen);
+        if (cut < maxLen * 0.4) cut = rest.lastIndexOf(" ", maxLen);
+        if (cut < 1) cut = maxLen;
+        chunks.push(rest.slice(0, cut));
+        rest = rest.slice(cut).trimStart();
+    }
+    if (rest) chunks.push(rest);
+    return chunks;
+}
+
+// Dango-style message batching buffer per channel+author
+const pendingBatches = new Map<
+    string,
+    {
+        timer: ReturnType<typeof setTimeout>;
+        texts: string[];
+        images: string[];
+        lastMessage: any;
+        channel: any;
+    }
+>();
+
+async function processAiDispatch(
+    message: any,
+    channel: any,
+    combinedText: string,
+    imageUrls: string[]
+): Promise<void> {
+    const cfg = getStorage().ai;
+    const channelId: string = message.channel_id;
+    const authorId: string = message.author.id;
+    const guildId: string | undefined = message.guild_id ?? channel?.guild_id;
+    const guildName = guildId ? getGuildStore()?.getGuild?.(guildId)?.name : undefined;
+
+    let replyContext: string | undefined;
+    if (cfg.enableReplyContext && message.referenced_message) {
+        const ref = message.referenced_message;
+        const refAuthor = ref.author?.global_name || ref.author?.username || "someone";
+        if (ref.content) {
+            replyContext = `[Replying to @${refAuthor}: "${String(ref.content).slice(0, 600)}"]`;
+        }
+    }
+
+    await sendTyping(channelId);
+    try {
+        const reply = await generateAiReply(authorId, combinedText, {
+            imageUrls,
+            replyContext,
+            senderName: message.author?.global_name || message.author?.username,
+            locationLabel: guildName ? `${guildName} / #${channel?.name || channelId}` : "DM",
+        });
+        const chunks = splitMessageChunks(reply);
+        for (let i = 0; i < chunks.length; i++) {
+            await sendChannelMessage(channelId, chunks[i], i === 0 && !cfg.disablePing ? message.id : undefined);
+        }
+    } catch {
+        // Ignore AI reply errors silently so chat stays stable
+    }
+}
+
 export async function handleAiMessage(message: any, channel: any): Promise<void> {
     const selfId = getCurrentUserId();
     if (!selfId || !message?.author || message.author.bot || message.author.id === selfId) return;
-    if (IGNORED_TYPES.has(message.type) || !message.content?.trim()) return;
+    if (IGNORED_TYPES.has(message.type)) return;
+
+    const imageUrls: string[] = Array.isArray(message.attachments)
+        ? message.attachments
+              .filter((a: any) => typeof a?.url === "string" && (a.content_type?.startsWith("image/") || /\.(png|jpe?g|webp|gif)(\?|$)/i.test(a.url)))
+              .map((a: any) => a.url)
+        : [];
+
+    const content: string = (message.content || "").trim();
+    if (!content && imageUrls.length === 0) return;
 
     const cfg = getStorage().ai;
-    const content: string = message.content;
     const authorId: string = message.author.id;
     const channelId: string = message.channel_id;
     const guildId: string | undefined = message.guild_id ?? channel?.guild_id;
 
     if (cfg.blockedUsers.includes(authorId)) return;
-    if (cfg.bannedWords.some((w) => w && content.toLowerCase().includes(w.toLowerCase()))) return;
+    if (content && cfg.bannedWords.some((w) => w && content.toLowerCase().includes(w.toLowerCase()))) return;
 
-    const isMentioned =
-        Array.isArray(message.mentions) && message.mentions.some((u: any) => u?.id === selfId);
+    const isMentioned = Array.isArray(message.mentions) && message.mentions.some((u: any) => u?.id === selfId);
     const isDm = !guildId && channel?.type === 1;
     const isGroupDm = !guildId && channel?.type === 3;
 
     let shouldReply = false;
-    if (cfg.freeWillChannels.includes(channelId)) {
-        shouldReply = true;
-    } else if (cfg.global) {
-        shouldReply = true;
-    } else if (guildId && cfg.enabledServers.includes(guildId) && isMentioned) {
-        shouldReply = true;
-    } else if (cfg.enabledChannels.includes(channelId) && isMentioned) {
-        shouldReply = true;
-    } else if (isDm && cfg.dmUsers.includes(authorId)) {
-        shouldReply = true;
-    } else if (isGroupDm && cfg.enabledGroups.includes(channelId)) {
-        shouldReply = true;
-    } else if (isGroupDm && cfg.enabledGroupsMention.includes(channelId) && isMentioned) {
-        shouldReply = true;
-    }
+    if (cfg.freeWillChannels.includes(channelId)) shouldReply = true;
+    else if (cfg.global) shouldReply = true;
+    else if (guildId && cfg.enabledServers.includes(guildId) && isMentioned) shouldReply = true;
+    else if (cfg.enabledChannels.includes(channelId) && isMentioned) shouldReply = true;
+    else if (isDm && cfg.dmUsers.includes(authorId)) shouldReply = true;
+    else if (isGroupDm && cfg.enabledGroups.includes(channelId)) shouldReply = true;
+    else if (isGroupDm && cfg.enabledGroupsMention.includes(channelId) && isMentioned) shouldReply = true;
 
     if (!shouldReply) return;
 
-    await sendTyping(channelId);
-    try {
-        const reply = await generateAiReply(authorId, content);
-        await sendChannelMessage(channelId, reply, cfg.disablePing ? undefined : message.id);
-    } catch {
-        // Ignore AI reply errors silently so chat doesn't break
+    const promptText = content || "Describe this image.";
+
+    if (!cfg.enableBatching) {
+        await processAiDispatch(message, channel, promptText, imageUrls);
+        return;
     }
+
+    const batchKey = `${channelId}:${authorId}`;
+    const existing = pendingBatches.get(batchKey);
+    if (existing) {
+        clearTimeout(existing.timer);
+        existing.texts.push(promptText);
+        existing.images.push(...imageUrls);
+        existing.lastMessage = message;
+        existing.channel = channel;
+    }
+
+    const entry = existing || {
+        timer: null as any,
+        texts: [promptText],
+        images: [...imageUrls],
+        lastMessage: message,
+        channel,
+    };
+
+    const windowMs = Math.max(1, Math.min(15, cfg.batchWindowSec || 4)) * 1000;
+    entry.timer = setTimeout(() => {
+        pendingBatches.delete(batchKey);
+        void processAiDispatch(entry.lastMessage, entry.channel, entry.texts.join("\n"), entry.images);
+    }, windowMs);
+
+    pendingBatches.set(batchKey, entry);
+}
+
+export function clearAiBatches(): void {
+    for (const batch of pendingBatches.values()) {
+        clearTimeout(batch.timer);
+    }
+    pendingBatches.clear();
 }

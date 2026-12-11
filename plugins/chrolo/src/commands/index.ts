@@ -151,17 +151,32 @@ export function registerChroloCommands(): Array<() => void> {
     unreg.push(
         registerCommand({
             name: "chrolo-ai",
-            description: "Ask Chrolo AI or toggle AI auto-reply in this channel",
+            description: "Ask Chrolo Dango AI (Fast/Deep + Web Search) or toggle channel auto-reply",
             options: [
-                { name: "prompt", description: "Prompt to ask AI", type: 3, required: false },
+                { name: "prompt", description: "Prompt to ask AI (prefix with !! to force Deep model)", type: 3, required: false },
+                { name: "deep", description: "Force Deep model for this question", type: 5, required: false },
+                { name: "web", description: "Force web search (DuckDuckGo / Brave) for this question", type: 5, required: false },
                 { name: "toggle_channel", description: "Toggle AI auto-reply in this channel", type: 5, required: false },
+                { name: "reset_history", description: "Clear your AI conversation history", type: 5, required: false },
                 { name: "send", description: "Send AI reply publicly to chat", type: 5, required: false },
             ],
             execute: async (args, ctx) => {
                 const prompt = getArg<string>(args, "prompt");
+                const forceDeep = Boolean(getArg<boolean>(args, "deep"));
+                const forceWebSearch = Boolean(getArg<boolean>(args, "web"));
                 const toggleCh = getArg<boolean>(args, "toggle_channel");
+                const resetHist = Boolean(getArg<boolean>(args, "reset_history"));
                 const pub = Boolean(getArg<boolean>(args, "send"));
                 const s = getStorage();
+                const selfId = getCurrentUserId() || "self";
+
+                if (resetHist) {
+                    delete s.ai.history[selfId];
+                    if (!prompt && !toggleCh) {
+                        sendEphemeral(ctx.channel.id, "Cleared your AI conversation history.");
+                        return;
+                    }
+                }
 
                 if (toggleCh) {
                     const idx = s.ai.enabledChannels.indexOf(ctx.channel.id);
@@ -176,15 +191,21 @@ export function registerChroloCommands(): Array<() => void> {
                 }
 
                 if (!prompt) {
-                    sendEphemeral(ctx.channel.id, "Provide a `prompt` or set `toggle_channel: true`.");
+                    sendEphemeral(ctx.channel.id, "Provide a `prompt`, `toggle_channel: true`, or `reset_history: true`.");
                     return;
                 }
 
-                const selfId = getCurrentUserId() || "self";
                 try {
-                    const reply = await generateAiReply(selfId, prompt);
-                    if (pub) await sendChannelMessage(ctx.channel.id, reply);
-                    else sendEphemeral(ctx.channel.id, reply);
+                    const reply = await generateAiReply(selfId, prompt, {
+                        forceDeep,
+                        forceWebSearch,
+                        locationLabel: ctx.channel.name ? `#${ctx.channel.name}` : undefined,
+                    });
+                    if (pub) {
+                        await sendChannelMessage(ctx.channel.id, reply.slice(0, 1950));
+                    } else {
+                        sendEphemeral(ctx.channel.id, reply.slice(0, 1950));
+                    }
                 } catch (e: any) {
                     sendEphemeral(ctx.channel.id, `AI error: ${e?.message || e}`);
                 }

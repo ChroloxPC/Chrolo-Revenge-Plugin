@@ -3,7 +3,7 @@ import { FluxDispatcher } from "@vendetta/metro/common";
 import { getChannelStore, getCurrentUserId } from "./lib/discord";
 import { getStorage, initStorage, isUserAllowed } from "./lib/storage";
 import { handleChatUtilities } from "./modules/utilities";
-import { handleAiMessage } from "./modules/ai";
+import { clearAiBatches, handleAiMessage } from "./modules/ai";
 import { clearRpc, startRpcLoop, stopRpcLoop } from "./modules/rpc";
 import { questRunner } from "./modules/quests";
 import { serverCloner } from "./modules/cloner";
@@ -99,6 +99,7 @@ export default {
         clearRpc();
         stopSchedulers();
         clearAllMimics();
+        clearAiBatches();
         questRunner.stopAll();
         serverCloner.stop();
 

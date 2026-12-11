@@ -16,6 +16,7 @@ import {
 import { questRunner } from "../modules/quests";
 import { serverCloner } from "../modules/cloner";
 import { syncSchedulers } from "../modules/automation";
+import { AI_PROVIDERS, testAiTier } from "../modules/ai";
 
 const { ScrollView, View, Text, TouchableOpacity, TextInput, Image, Animated } = ReactNative;
 
@@ -24,7 +25,7 @@ type TabKey = "general" | "rpc" | "ai" | "tools" | "auto";
 const TABS: Array<{ key: TabKey; label: string }> = [
     { key: "general", label: "General" },
     { key: "rpc", label: "RPC Studio" },
-    { key: "ai", label: "AI" },
+    { key: "ai", label: "AI (Dango)" },
     { key: "tools", label: "Quests & Clone" },
     { key: "auto", label: "Automation" },
 ];
@@ -198,6 +199,8 @@ function FieldInput({
                 placeholderTextColor="#5C606B"
                 keyboardType={keyboardType}
                 multiline={multiline}
+                autoCapitalize="none"
+                autoCorrect={false}
                 onChangeText={onChange}
                 style={{
                     backgroundColor: COLORS.inputBg,
@@ -366,6 +369,7 @@ export default function Settings() {
     const [welcomeGuild, setWelcomeGuild] = React.useState("");
     const [welcomeCh, setWelcomeCh] = React.useState("");
     const [welcomeText, setWelcomeText] = React.useState("Welcome {user} to {server}! Member #{count}");
+    const [aiTestOut, setAiTestOut] = React.useState("");
 
     React.useEffect(() => {
         const unsubQ = questRunner.subscribe(forceUpdate);
@@ -971,6 +975,280 @@ export default function Settings() {
 
             {tab === "ai" && (
                 <>
+                    <SectionCard
+                        title="Fast Model (Primary)"
+                        subtitle="Connect OpenAI, Gemini, Anthropic, Groq, OpenRouter, DeepSeek, Ollama, or any Base URL."
+                        accent="#A855F7"
+                    >
+                        <ChipRow
+                            label="Provider"
+                            options={AI_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))}
+                            selected={s.ai.fastProvider}
+                            onSelect={(val) => {
+                                const meta = AI_PROVIDERS.find((p) => p.id === val);
+                                s.ai.fastProvider = val;
+                                if (meta) {
+                                    if (!s.ai.fastBaseUrl || AI_PROVIDERS.some((p) => p.defaultBaseUrl === s.ai.fastBaseUrl)) {
+                                        s.ai.fastBaseUrl = meta.defaultBaseUrl;
+                                    }
+                                    if (meta.defaultModel && (!s.ai.fastModel || AI_PROVIDERS.some((p) => p.defaultModel === s.ai.fastModel))) {
+                                        s.ai.fastModel = meta.defaultModel;
+                                    }
+                                }
+                                forceUpdate();
+                            }}
+                        />
+                        <FieldInput
+                            label="Fast Model ID (or provider:model_id)"
+                            value={s.ai.fastModel}
+                            placeholder="e.g. gemini-2.5-flash, gpt-4o-mini, deepseek-v4-flash-free"
+                            onChange={(v) => {
+                                s.ai.fastModel = v;
+                            }}
+                        />
+                        <FieldInput
+                            label="Fast API Key"
+                            value={s.ai.fastApiKey}
+                            placeholder="sk-... / AIza... / gsk_... (blank if free/local)"
+                            onChange={(v) => {
+                                s.ai.fastApiKey = v;
+                            }}
+                        />
+                        <FieldInput
+                            label="Fast Base URL (Optional Override)"
+                            value={s.ai.fastBaseUrl}
+                            placeholder="e.g. https://api.openai.com/v1 or http://127.0.0.1:11434/v1"
+                            onChange={(v) => {
+                                s.ai.fastBaseUrl = v;
+                            }}
+                        />
+                        <ActionButton
+                            title="Test Fast Model"
+                            color="#A855F7"
+                            onPress={() => {
+                                setAiTestOut("Testing Fast model...");
+                                testAiTier("fast")
+                                    .then((res) => {
+                                        setAiTestOut(res);
+                                        showToast("Fast model OK");
+                                    })
+                                    .catch((e) => {
+                                        const msg = `Fast error: ${e?.message || e}`;
+                                        setAiTestOut(msg);
+                                        showToast(msg);
+                                    });
+                            }}
+                        />
+                        {aiTestOut ? (
+                            <View style={{ marginTop: 8 }}>
+                                <Codeblock>{aiTestOut}</Codeblock>
+                            </View>
+                        ) : null}
+                    </SectionCard>
+
+                    <SectionCard
+                        title="Deep Model & Dango Routing"
+                        subtitle="Optional heavier model for complex prompts, code, !!prefix, or automatic error fallback."
+                        accent="#EC4899"
+                    >
+                        <ToggleRow
+                            label="Auto Route (Fast ↔ Deep)"
+                            subLabel="Routes complex/code/!! messages to Deep model automatically when set."
+                            value={s.ai.autoRoute}
+                            accent="#EC4899"
+                            onValueChange={(v) => {
+                                s.ai.autoRoute = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <ToggleRow
+                            label="Fallback on Error"
+                            subLabel="Automatically retries with the alternate model if one provider fails."
+                            value={s.ai.fallbackOnError}
+                            accent="#EC4899"
+                            onValueChange={(v) => {
+                                s.ai.fallbackOnError = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <ToggleRow
+                            label="Show Model Badge in Replies"
+                            subLabel="Appends subtle [fast/deep: provider:model] footer."
+                            value={s.ai.showModelBadge}
+                            onValueChange={(v) => {
+                                s.ai.showModelBadge = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <View style={{ marginTop: 10 }}>
+                            <ChipRow
+                                label="Deep Provider"
+                                options={AI_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))}
+                                selected={s.ai.deepProvider}
+                                onSelect={(val) => {
+                                    const meta = AI_PROVIDERS.find((p) => p.id === val);
+                                    s.ai.deepProvider = val;
+                                    if (meta && (!s.ai.deepBaseUrl || AI_PROVIDERS.some((p) => p.defaultBaseUrl === s.ai.deepBaseUrl))) {
+                                        s.ai.deepBaseUrl = meta.defaultBaseUrl;
+                                    }
+                                    forceUpdate();
+                                }}
+                            />
+                            <FieldInput
+                                label="Deep Model ID (leave blank to disable)"
+                                value={s.ai.deepModel}
+                                placeholder="e.g. gpt-4o, claude-sonnet-4-20250514, gemini-2.5-pro"
+                                onChange={(v) => {
+                                    s.ai.deepModel = v;
+                                }}
+                            />
+                            <FieldInput
+                                label="Deep API Key (falls back to Fast API Key if blank)"
+                                value={s.ai.deepApiKey}
+                                placeholder="Optional separate API key"
+                                onChange={(v) => {
+                                    s.ai.deepApiKey = v;
+                                }}
+                            />
+                            <FieldInput
+                                label="Deep Base URL (Optional Override)"
+                                value={s.ai.deepBaseUrl}
+                                placeholder="Custom Deep endpoint URL"
+                                onChange={(v) => {
+                                    s.ai.deepBaseUrl = v;
+                                }}
+                            />
+                            <ActionButton
+                                title="Test Deep Model"
+                                color="#EC4899"
+                                onPress={() => {
+                                    setAiTestOut("Testing Deep model...");
+                                    testAiTier("deep")
+                                        .then((res) => {
+                                            setAiTestOut(res);
+                                            showToast("Deep model OK");
+                                        })
+                                        .catch((e) => {
+                                            const msg = `Deep error: ${e?.message || e}`;
+                                            setAiTestOut(msg);
+                                            showToast(msg);
+                                        });
+                                }}
+                            />
+                        </View>
+                    </SectionCard>
+
+                    <SectionCard
+                        title="Dango Tools & Context"
+                        subtitle="Web search, URL reading, vision, reply quotes, and message batching."
+                        accent="#06B6D4"
+                    >
+                        <ToggleRow
+                            label="Contextual System Prompt"
+                            subLabel="Includes current time, sender name, and server/channel context."
+                            value={s.ai.enableContextualPrompt}
+                            accent="#06B6D4"
+                            onValueChange={(v) => {
+                                s.ai.enableContextualPrompt = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <ToggleRow
+                            label="Reply Quote Context"
+                            subLabel="Feeds the quoted message into the AI when someone replies."
+                            value={s.ai.enableReplyContext}
+                            accent="#06B6D4"
+                            onValueChange={(v) => {
+                                s.ai.enableReplyContext = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <ToggleRow
+                            label="Image Understanding (Vision)"
+                            subLabel="Passes attached images straight to supported models."
+                            value={s.ai.enableVision}
+                            accent="#06B6D4"
+                            onValueChange={(v) => {
+                                s.ai.enableVision = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <ToggleRow
+                            label="Website URL Reader"
+                            subLabel="Fetches and reads web links shared in messages."
+                            value={s.ai.enableWebsiteTools}
+                            accent="#06B6D4"
+                            onValueChange={(v) => {
+                                s.ai.enableWebsiteTools = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <ToggleRow
+                            label="DuckDuckGo Web Search (Free)"
+                            subLabel="Searches DuckDuckGo for current/live questions (no key needed)."
+                            value={s.ai.enableDuckDuckGo}
+                            accent="#06B6D4"
+                            onValueChange={(v) => {
+                                s.ai.enableDuckDuckGo = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <ToggleRow
+                            label="Brave Search API"
+                            subLabel="Uses Brave Search instead of DuckDuckGo when API key is set."
+                            value={s.ai.enableBraveSearch}
+                            accent="#06B6D4"
+                            onValueChange={(v) => {
+                                s.ai.enableBraveSearch = v;
+                                forceUpdate();
+                            }}
+                        />
+                        {s.ai.enableBraveSearch && (
+                            <View style={{ marginTop: 8 }}>
+                                <FieldInput
+                                    label="Brave Search API Key"
+                                    value={s.ai.braveApiKey}
+                                    placeholder="BSA..."
+                                    onChange={(v) => {
+                                        s.ai.braveApiKey = v;
+                                    }}
+                                />
+                            </View>
+                        )}
+                        <ToggleRow
+                            label="Gemini Google Search Grounding"
+                            subLabel="Enables built-in Google Search grounding when using Google Gemini."
+                            value={s.ai.geminiSearch}
+                            accent="#06B6D4"
+                            onValueChange={(v) => {
+                                s.ai.geminiSearch = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <ToggleRow
+                            label="Message Batching (Debounce)"
+                            subLabel="Combines rapid consecutive messages from the same user before replying."
+                            value={s.ai.enableBatching}
+                            accent="#06B6D4"
+                            onValueChange={(v) => {
+                                s.ai.enableBatching = v;
+                                forceUpdate();
+                            }}
+                        />
+                        {s.ai.enableBatching && (
+                            <View style={{ marginTop: 8 }}>
+                                <FieldInput
+                                    label="Batch Window (seconds)"
+                                    value={String(s.ai.batchWindowSec || 4)}
+                                    keyboardType="numeric"
+                                    onChange={(v) => {
+                                        s.ai.batchWindowSec = parseInt(v, 10) || 4;
+                                    }}
+                                />
+                            </View>
+                        )}
+                    </SectionCard>
+
                     <SectionCard title="AI Persona & Behavior" accent="#A855F7">
                         <ToggleRow
                             label="Global AI Mode"
@@ -1023,10 +1301,18 @@ export default function Settings() {
                                     s.ai.rules = v;
                                 }}
                             />
+                            <FieldInput
+                                label="Max History Messages Per User"
+                                value={String(s.ai.maxHistory || 10)}
+                                keyboardType="numeric"
+                                onChange={(v) => {
+                                    s.ai.maxHistory = parseInt(v, 10) || 10;
+                                }}
+                            />
                         </View>
                     </SectionCard>
 
-                    <SectionCard title="Targeting (Comma-Separated IDs)">
+                    <SectionCard title="Targeting & Image Gen">
                         <FieldInput
                             label="Enabled Channels (Mention)"
                             value={s.ai.enabledChannels.join(", ")}
@@ -1065,31 +1351,6 @@ export default function Settings() {
                             placeholder="User IDs..."
                             onChange={(v) => {
                                 s.ai.blockedUsers = parseCsvList(v);
-                            }}
-                        />
-                    </SectionCard>
-
-                    <SectionCard title="AI Providers & API Keys">
-                        <FieldInput
-                            label="Chat Completions Endpoint"
-                            value={s.ai.endpoint}
-                            onChange={(v) => {
-                                s.ai.endpoint = v;
-                            }}
-                        />
-                        <FieldInput
-                            label="Chat Model"
-                            value={s.ai.model}
-                            onChange={(v) => {
-                                s.ai.model = v;
-                            }}
-                        />
-                        <FieldInput
-                            label="Chat API Key (optional)"
-                            value={s.ai.apiKey}
-                            placeholder="Bearer token if required"
-                            onChange={(v) => {
-                                s.ai.apiKey = v;
                             }}
                         />
                         <FieldInput

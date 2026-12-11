@@ -126,9 +126,9 @@ function delay(ms) {
     enabledGroupsMention: [],
     freeWillChannels: [],
     aiName: "Chrolo",
-    backstory: "You are Chrolo, a helpful and witty AI assistant.",
-    personality: "Friendly, helpful, and sometimes sarcastic.",
-    rules: "Keep responses concise. Do not ping @everyone.",
+    backstory: "You are Chrolo, an intelligent, versatile AI assistant powered by Dango routing.",
+    personality: "Helpful, concise, sharp, and adaptable.",
+    rules: "Keep responses accurate and readable. Do not ping @everyone.",
     bannedWords: ["age", "year old", "y/o", "birth"],
     disablePing: false,
     blockedUsers: [],
@@ -136,6 +136,28 @@ function delay(ms) {
     model: "deepseek-v4-flash-free",
     apiKey: "",
     nvidiaApiKey: "",
+    fastProvider: "opencode",
+    fastModel: "deepseek-v4-flash-free",
+    fastApiKey: "",
+    fastBaseUrl: "",
+    deepProvider: "openai",
+    deepModel: "",
+    deepApiKey: "",
+    deepBaseUrl: "",
+    autoRoute: true,
+    fallbackOnError: true,
+    showModelBadge: false,
+    enableContextualPrompt: true,
+    enableReplyContext: true,
+    enableVision: true,
+    enableWebsiteTools: true,
+    enableDuckDuckGo: true,
+    enableBraveSearch: false,
+    braveApiKey: "",
+    geminiSearch: true,
+    enableBatching: false,
+    batchWindowSec: 4,
+    maxHistory: 10,
     history: {},
 };
 function initStorage() {
@@ -521,46 +543,436 @@ async function handleChatUtilities(message, channelId, prefix) {
         }
     }
     return false;
-}const IGNORED_TYPES = new Set([1, 2, 3, 4, 5, 6]); // RECIPIENT_ADD/REMOVE, CALL, CHANNEL_NAME/ICON_CHANGE, PINS_ADD
-async function generateAiReply(userId, prompt) {
-    const s = getStorage();
-    const cfg = s.ai;
-    const history = cfg.history?.[userId] ?? [];
-    const systemMsg = {
-        role: "system",
-        content: `Name: ${cfg.aiName}\nBackstory: ${cfg.backstory}\nPersonality: ${cfg.personality}\nRules: ${cfg.rules}`,
+}const IGNORED_TYPES = new Set([1, 2, 3, 4, 5, 6]);
+const AI_PROVIDERS = [
+    { id: "opencode", label: "OpenCode (Free)", defaultBaseUrl: "https://opencode.ai/zen/v1", defaultModel: "deepseek-v4-flash-free" },
+    { id: "openai", label: "OpenAI", defaultBaseUrl: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini" },
+    { id: "google", label: "Google Gemini", defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta", defaultModel: "gemini-2.5-flash" },
+    { id: "anthropic", label: "Anthropic", defaultBaseUrl: "https://api.anthropic.com/v1", defaultModel: "claude-sonnet-4-20250514" },
+    { id: "groq", label: "Groq", defaultBaseUrl: "https://api.groq.com/openai/v1", defaultModel: "llama-3.3-70b-versatile" },
+    { id: "openrouter", label: "OpenRouter", defaultBaseUrl: "https://openrouter.ai/api/v1", defaultModel: "openai/gpt-4o-mini" },
+    { id: "deepseek", label: "DeepSeek", defaultBaseUrl: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat" },
+    { id: "xai", label: "xAI Grok", defaultBaseUrl: "https://api.x.ai/v1", defaultModel: "grok-3-mini" },
+    { id: "mistral", label: "Mistral", defaultBaseUrl: "https://api.mistral.ai/v1", defaultModel: "mistral-small-latest" },
+    { id: "nvidia", label: "Nvidia NIM", defaultBaseUrl: "https://integrate.api.nvidia.com/v1", defaultModel: "meta/llama-3.3-70b-instruct" },
+    { id: "ollama", label: "Ollama / Local", defaultBaseUrl: "http://127.0.0.1:11434/v1", defaultModel: "llama3.2" },
+    { id: "custom", label: "Custom URL", defaultBaseUrl: "", defaultModel: "" },
+];
+const PROVIDER_IDS = new Set(AI_PROVIDERS.map((p) => p.id));
+function getProviderMeta(id) {
+    return AI_PROVIDERS.find((p) => p.id === id) || AI_PROVIDERS[0];
+}
+function resolveTierSpec(tier) {
+    const cfg = getStorage().ai;
+    const rawProvider = tier === "fast" ? cfg.fastProvider : cfg.deepProvider;
+    const rawModel = (tier === "fast" ? cfg.fastModel || cfg.model : cfg.deepModel)?.trim() || "";
+    const rawKey = (tier === "fast" ? cfg.fastApiKey || cfg.apiKey : cfg.deepApiKey || cfg.fastApiKey || cfg.apiKey)?.trim() || "";
+    const rawBase = (tier === "fast" ? cfg.fastBaseUrl || "" : cfg.deepBaseUrl || "").trim();
+    if (!rawModel && tier === "deep")
+        return null;
+    // Support Dango-style "provider:model_id" prefix (e.g. "google:gemini-2.5-flash")
+    let provider = rawProvider || "opencode";
+    let modelId = rawModel;
+    const colonIdx = rawModel.indexOf(":");
+    if (colonIdx > 0) {
+        const prefix = rawModel.slice(0, colonIdx).toLowerCase();
+        if (PROVIDER_IDS.has(prefix)) {
+            provider = prefix;
+            modelId = rawModel.slice(colonIdx + 1).trim();
+        }
+    }
+    const meta = getProviderMeta(provider);
+    let baseUrl = rawBase || meta.defaultBaseUrl;
+    if (!rawBase && tier === "fast" && provider === "opencode" && cfg.endpoint) {
+        baseUrl = cfg.endpoint.replace(/\/chat\/completions\/?$/i, "");
+    }
+    if (!modelId)
+        modelId = meta.defaultModel;
+    if (!modelId)
+        return null;
+    return {
+        tier,
+        provider,
+        modelId,
+        apiKey: rawKey,
+        baseUrl: baseUrl.replace(/\/+$/, ""),
     };
-    const messages = [systemMsg, ...history, { role: "user", content: prompt }];
+}
+function classifyComplexity(content, historyLen) {
+    const text = content.trim();
+    if (text.startsWith("!!"))
+        return "deep";
+    let score = 0;
+    if (text.length > 220)
+        score += 2;
+    if (text.length > 500)
+        score += 2;
+    if (/```[\s\S]+```/.test(text))
+        score += 3;
+    if (/\b(explain|analyze|compare|architecture|debug|refactor|prove|algorithm|optimize|step[- ]by[- ]step|why does)\b/i.test(text)) {
+        score += 2;
+    }
+    if ((text.match(/\?/g) || []).length >= 2)
+        score += 1;
+    if (historyLen >= 6 && text.length > 120)
+        score += 1;
+    return score >= 3 ? "deep" : "fast";
+}
+function needsWebSearch(text) {
+    return /\b(latest|today|current|news|price of|weather|score|who won|2025|2026|release date|search|look up|what happened)\b/i.test(text);
+}
+function extractUrls(text) {
+    const matches = text.match(/https?:\/\/[^\s<>)\]]+/gi) || [];
+    return Array.from(new Set(matches)).slice(0, 2);
+}
+function stripHtml(html) {
+    return html
+        .replace(/<script[\s\S]*?<\/script>/gi, " ")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/&nbsp;/g, " ")
+        .replace(/&amp;/g, "&")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+async function fetchWebsiteSnippets(urls) {
+    const parts = [];
+    for (const url of urls) {
+        try {
+            const res = await fetch(url, { headers: { Accept: "text/html,application/json,text/plain" } });
+            if (!res.ok)
+                continue;
+            const raw = await res.text();
+            const clean = stripHtml(raw).slice(0, 3500);
+            if (clean) {
+                parts.push(`[URL Content: ${url}]\n${clean}`);
+            }
+        }
+        catch {
+            // ignore unreachable URLs
+        }
+    }
+    return parts.join("\n\n");
+}
+async function searchDuckDuckGo(query) {
+    try {
+        const cleanQuery = query.replace(/^!!\s*/, "").slice(0, 220);
+        const res = await fetch(`https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&format=json&no_html=1&skip_disambig=1`);
+        if (res.ok) {
+            const data = await res.json();
+            const snippets = [];
+            if (data?.AbstractText)
+                snippets.push(`Summary: ${data.AbstractText} (${data.AbstractURL || ""})`);
+            if (Array.isArray(data?.RelatedTopics)) {
+                for (const item of data.RelatedTopics.slice(0, 4)) {
+                    if (item?.Text)
+                        snippets.push(`- ${item.Text}`);
+                }
+            }
+            if (snippets.length > 0) {
+                return `[DuckDuckGo Search]\n${snippets.join("\n")}`;
+            }
+        }
+        // Fallback to DuckDuckGo HTML lite
+        const htmlRes = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`);
+        if (!htmlRes.ok)
+            return "";
+        const html = await htmlRes.text();
+        const matches = [...html.matchAll(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi)]
+            .slice(0, 4)
+            .map((m) => `- ${stripHtml(m[1])}`)
+            .filter((s) => s.length > 4);
+        return matches.length ? `[DuckDuckGo Web Results]\n${matches.join("\n")}` : "";
+    }
+    catch {
+        return "";
+    }
+}
+async function searchBrave(query, apiKey) {
+    if (!apiKey)
+        return "";
+    try {
+        const cleanQuery = query.replace(/^!!\s*/, "").slice(0, 220);
+        const res = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(cleanQuery)}&count=5`, {
+            headers: {
+                Accept: "application/json",
+                "X-Subscription-Token": apiKey,
+            },
+        });
+        if (!res.ok)
+            return "";
+        const data = await res.json();
+        const results = (data?.web?.results || [])
+            .slice(0, 5)
+            .map((r) => `- ${r.title}: ${r.description} (${r.url})`);
+        return results.length ? `[Brave Search Results]\n${results.join("\n")}` : "";
+    }
+    catch {
+        return "";
+    }
+}
+async function fetchImageAsBase64(url) {
+    try {
+        const res = await fetch(url);
+        if (!res.ok)
+            return null;
+        const blob = await res.blob();
+        const mimeType = blob.type || "image/png";
+        const dataUrl = await new Promise((resolve) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : null);
+            reader.onerror = () => resolve(null);
+            reader.readAsDataURL(blob);
+        });
+        if (!dataUrl)
+            return null;
+        const comma = dataUrl.indexOf(",");
+        return comma >= 0 ? { mimeType, data: dataUrl.slice(comma + 1) } : null;
+    }
+    catch {
+        return null;
+    }
+}
+async function invokeGemini(spec, systemPrompt, history, userPrompt, imageUrls, enableSearch) {
+    const endpoint = `${spec.baseUrl}/models/${encodeURIComponent(spec.modelId)}:generateContent?key=${encodeURIComponent(spec.apiKey)}`;
+    const contents = history.map((m) => ({
+        role: m.role === "assistant" ? "model" : "user",
+        parts: [{ text: m.content }],
+    }));
+    const userParts = [{ text: userPrompt }];
+    for (const url of imageUrls.slice(0, 3)) {
+        const b64 = await fetchImageAsBase64(url);
+        if (b64) {
+            userParts.push({ inlineData: { mimeType: b64.mimeType, data: b64.data } });
+        }
+    }
+    contents.push({ role: "user", parts: userParts });
+    const body = {
+        system_instruction: { parts: [{ text: systemPrompt }] },
+        contents,
+        generationConfig: { temperature: 0.9, maxOutputTokens: 4096 },
+    };
+    if (enableSearch) {
+        body.tools = [{ google_search: {} }];
+    }
+    const res = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+        const err = await res.text().catch(() => "");
+        throw new Error(`Gemini HTTP ${res.status}: ${err.slice(0, 140)}`);
+    }
+    const data = await res.json();
+    const parts = data?.candidates?.[0]?.content?.parts || [];
+    return parts.map((p) => p.text || "").join("").trim();
+}
+async function invokeAnthropic(spec, systemPrompt, history, userPrompt, imageUrls) {
+    const endpoint = spec.baseUrl.endsWith("/messages") ? spec.baseUrl : `${spec.baseUrl}/messages`;
+    const messages = history.map((m) => ({
+        role: m.role,
+        content: m.content,
+    }));
+    const userContent = [{ type: "text", text: userPrompt }];
+    for (const url of imageUrls.slice(0, 3)) {
+        const b64 = await fetchImageAsBase64(url);
+        if (b64) {
+            userContent.push({
+                type: "image",
+                source: { type: "base64", media_type: b64.mimeType, data: b64.data },
+            });
+        }
+    }
+    messages.push({ role: "user", content: userContent });
+    const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+            "Content-Type": "application/json",
+            "x-api-key": spec.apiKey,
+            "anthropic-version": "2023-06-01",
+        },
+        body: JSON.stringify({
+            model: spec.modelId,
+            max_tokens: 4096,
+            system: systemPrompt,
+            messages,
+        }),
+    });
+    if (!res.ok) {
+        const err = await res.text().catch(() => "");
+        throw new Error(`Anthropic HTTP ${res.status}: ${err.slice(0, 140)}`);
+    }
+    const data = await res.json();
+    const blocks = Array.isArray(data?.content) ? data.content : [];
+    return blocks
+        .filter((b) => b?.type === "text")
+        .map((b) => b.text)
+        .join("\n")
+        .trim();
+}
+async function invokeOpenAiCompat(spec, systemPrompt, history, userPrompt, imageUrls) {
+    if (!spec.baseUrl) {
+        throw new Error(`Base URL is missing for provider "${spec.provider}".`);
+    }
+    const endpoint = spec.baseUrl.endsWith("/chat/completions")
+        ? spec.baseUrl
+        : `${spec.baseUrl}/chat/completions`;
+    const userMsgContent = imageUrls.length > 0
+        ? [
+            { type: "text", text: userPrompt },
+            ...imageUrls.slice(0, 3).map((url) => ({ type: "image_url", image_url: { url } })),
+        ]
+        : userPrompt;
+    const messages = [
+        { role: "system", content: systemPrompt },
+        ...history,
+        { role: "user", content: userMsgContent },
+    ];
     const headers = {
         Accept: "application/json",
         "Content-Type": "application/json",
     };
-    if (cfg.apiKey?.trim()) {
-        headers.Authorization = `Bearer ${cfg.apiKey.trim()}`;
+    if (spec.apiKey) {
+        headers.Authorization = `Bearer ${spec.apiKey}`;
     }
-    const res = await fetch(cfg.endpoint || "https://opencode.ai/zen/v1/chat/completions", {
+    const res = await fetch(endpoint, {
         method: "POST",
         headers,
         body: JSON.stringify({
-            model: cfg.model || "deepseek-v4-flash-free",
+            model: spec.modelId,
             messages,
-            temperature: 1.0,
-            top_p: 1.0,
+            temperature: 0.9,
             max_tokens: 4096,
         }),
     });
     if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        throw new Error(`AI HTTP ${res.status}: ${text.slice(0, 120)}`);
+        const err = await res.text().catch(() => "");
+        throw new Error(`${spec.provider} HTTP ${res.status}: ${err.slice(0, 140)}`);
     }
     const data = await res.json();
-    let reply = data?.choices?.[0]?.message?.content || "";
-    reply = reply.replace(/<think>[\s\S]*?(?:<\/think>|$)\s*/gi, "").trim();
-    if (!reply)
-        return "what you mean?";
-    const nextHistory = [...history, { role: "user", content: prompt }, { role: "assistant", content: reply }];
-    cfg.history[userId] = nextHistory.slice(-10);
-    return reply;
+    const raw = data?.choices?.[0]?.message?.content || "";
+    return raw.replace(/<think>[\s\S]*?(?:<\/think>|$)\s*/gi, "").trim();
+}
+async function callSpec(spec, systemPrompt, history, userPrompt, imageUrls, geminiSearch) {
+    if (spec.provider === "google" && spec.baseUrl.includes("generativelanguage.googleapis.com")) {
+        return invokeGemini(spec, systemPrompt, history, userPrompt, imageUrls, geminiSearch);
+    }
+    if (spec.provider === "anthropic" && spec.baseUrl.includes("api.anthropic.com")) {
+        return invokeAnthropic(spec, systemPrompt, history, userPrompt, imageUrls);
+    }
+    return invokeOpenAiCompat(spec, systemPrompt, history, userPrompt, imageUrls);
+}
+async function generateAiReplyDetailed(userId, rawPrompt, options = {}) {
+    const cfg = getStorage().ai;
+    const history = cfg.history?.[userId] ?? [];
+    const fastSpec = resolveTierSpec("fast");
+    const deepSpec = resolveTierSpec("deep");
+    if (!fastSpec && !deepSpec) {
+        throw new Error("No AI model configured.");
+    }
+    let chosenTier = "fast";
+    if (options.tierOverride) {
+        chosenTier = options.tierOverride;
+    }
+    else if (deepSpec && (options.forceDeep || rawPrompt.trim().startsWith("!!") || (cfg.autoRoute && classifyComplexity(rawPrompt, history.length) === "deep"))) {
+        chosenTier = "deep";
+    }
+    if (chosenTier === "deep" && !deepSpec)
+        chosenTier = "fast";
+    if (chosenTier === "fast" && !fastSpec)
+        chosenTier = "deep";
+    const primary = (chosenTier === "deep" ? deepSpec : fastSpec);
+    const secondary = chosenTier === "deep" ? fastSpec : deepSpec;
+    const cleanPrompt = rawPrompt.trim().replace(/^!!\s*/, "");
+    // Gather Dango tool & context enrichments
+    const extraContext = [];
+    if (options.replyContext) {
+        extraContext.push(options.replyContext);
+    }
+    if (cfg.enableWebsiteTools) {
+        const urls = extractUrls(cleanPrompt);
+        if (urls.length > 0) {
+            const siteText = await fetchWebsiteSnippets(urls);
+            if (siteText)
+                extraContext.push(siteText);
+        }
+    }
+    const shouldSearch = Boolean(options.forceWebSearch) || (needsWebSearch(cleanPrompt) && (cfg.enableBraveSearch || cfg.enableDuckDuckGo));
+    if (shouldSearch) {
+        if (cfg.enableBraveSearch && cfg.braveApiKey) {
+            const braveRes = await searchBrave(cleanPrompt, cfg.braveApiKey);
+            if (braveRes)
+                extraContext.push(braveRes);
+        }
+        else if (cfg.enableDuckDuckGo) {
+            const ddgRes = await searchDuckDuckGo(cleanPrompt);
+            if (ddgRes)
+                extraContext.push(ddgRes);
+        }
+    }
+    const systemLines = [
+        `Name: ${cfg.aiName}`,
+        `Backstory: ${cfg.backstory}`,
+        `Personality: ${cfg.personality}`,
+        `Rules: ${cfg.rules}`,
+    ];
+    if (cfg.enableContextualPrompt) {
+        systemLines.push(`Current Time: ${new Date().toLocaleString()}`, options.senderName ? `Talking to: ${options.senderName}` : "", options.locationLabel ? `Location: ${options.locationLabel}` : "");
+    }
+    const systemPrompt = systemLines.filter(Boolean).join("\n");
+    const finalUserPrompt = extraContext.length > 0 ? `${extraContext.join("\n\n")}\n\n[User Message]\n${cleanPrompt}` : cleanPrompt;
+    const imageUrls = cfg.enableVision ? options.imageUrls || [] : [];
+    let text = "";
+    let usedSpec = primary;
+    let usedFallback = false;
+    try {
+        text = await callSpec(primary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
+    }
+    catch (primaryErr) {
+        if (cfg.fallbackOnError && secondary) {
+            text = await callSpec(secondary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
+            usedSpec = secondary;
+            usedFallback = true;
+        }
+        else {
+            throw primaryErr;
+        }
+    }
+    if (!text)
+        text = "what you mean?";
+    const limit = Math.max(2, Math.min(30, cfg.maxHistory || 10));
+    const nextHistory = [
+        ...history,
+        { role: "user", content: cleanPrompt },
+        { role: "assistant", content: text },
+    ];
+    cfg.history[userId] = nextHistory.slice(-limit);
+    return {
+        text,
+        tier: usedSpec.tier,
+        modelLabel: `${usedSpec.provider}:${usedSpec.modelId}`,
+        usedFallback,
+    };
+}
+async function generateAiReply(userId, prompt, options = {}) {
+    const res = await generateAiReplyDetailed(userId, prompt, options);
+    const cfg = getStorage().ai;
+    if (cfg.showModelBadge) {
+        return `${res.text}\n-# [${res.tier}${res.usedFallback ? " fallback" : ""}: ${res.modelLabel}]`;
+    }
+    return res.text;
+}
+async function testAiTier(tier) {
+    const start = Date.now();
+    const spec = resolveTierSpec(tier);
+    if (!spec)
+        throw new Error(`No ${tier} model configured.`);
+    const reply = await callSpec(spec, "Reply with a brief 1-sentence confirmation that you are online.", [], "Ping test", [], false);
+    const ms = Date.now() - start;
+    return `${spec.provider}:${spec.modelId} (${ms}ms): ${(reply || "OK").slice(0, 100)}`;
 }
 async function generateNvidiaImage(prompt, channelId) {
     const apiKey = getStorage().ai.nvidiaApiKey?.trim();
@@ -611,56 +1023,132 @@ async function generateNvidiaImage(prompt, channelId) {
         headers: { "Content-Type": "multipart/form-data" },
     });
 }
+function splitMessageChunks(text, maxLen = 1950) {
+    if (text.length <= maxLen)
+        return [text];
+    const chunks = [];
+    let rest = text;
+    while (rest.length > maxLen) {
+        let cut = rest.lastIndexOf("\n", maxLen);
+        if (cut < maxLen * 0.4)
+            cut = rest.lastIndexOf(" ", maxLen);
+        if (cut < 1)
+            cut = maxLen;
+        chunks.push(rest.slice(0, cut));
+        rest = rest.slice(cut).trimStart();
+    }
+    if (rest)
+        chunks.push(rest);
+    return chunks;
+}
+// Dango-style message batching buffer per channel+author
+const pendingBatches = new Map();
+async function processAiDispatch(message, channel, combinedText, imageUrls) {
+    const cfg = getStorage().ai;
+    const channelId = message.channel_id;
+    const authorId = message.author.id;
+    const guildId = message.guild_id ?? channel?.guild_id;
+    const guildName = guildId ? getGuildStore()?.getGuild?.(guildId)?.name : undefined;
+    let replyContext;
+    if (cfg.enableReplyContext && message.referenced_message) {
+        const ref = message.referenced_message;
+        const refAuthor = ref.author?.global_name || ref.author?.username || "someone";
+        if (ref.content) {
+            replyContext = `[Replying to @${refAuthor}: "${String(ref.content).slice(0, 600)}"]`;
+        }
+    }
+    await sendTyping(channelId);
+    try {
+        const reply = await generateAiReply(authorId, combinedText, {
+            imageUrls,
+            replyContext,
+            senderName: message.author?.global_name || message.author?.username,
+            locationLabel: guildName ? `${guildName} / #${channel?.name || channelId}` : "DM",
+        });
+        const chunks = splitMessageChunks(reply);
+        for (let i = 0; i < chunks.length; i++) {
+            await sendChannelMessage(channelId, chunks[i], i === 0 && !cfg.disablePing ? message.id : undefined);
+        }
+    }
+    catch {
+        // Ignore AI reply errors silently so chat stays stable
+    }
+}
 async function handleAiMessage(message, channel) {
     const selfId = getCurrentUserId();
     if (!selfId || !message?.author || message.author.bot || message.author.id === selfId)
         return;
-    if (IGNORED_TYPES.has(message.type) || !message.content?.trim())
+    if (IGNORED_TYPES.has(message.type))
+        return;
+    const imageUrls = Array.isArray(message.attachments)
+        ? message.attachments
+            .filter((a) => typeof a?.url === "string" && (a.content_type?.startsWith("image/") || /\.(png|jpe?g|webp|gif)(\?|$)/i.test(a.url)))
+            .map((a) => a.url)
+        : [];
+    const content = (message.content || "").trim();
+    if (!content && imageUrls.length === 0)
         return;
     const cfg = getStorage().ai;
-    const content = message.content;
     const authorId = message.author.id;
     const channelId = message.channel_id;
     const guildId = message.guild_id ?? channel?.guild_id;
     if (cfg.blockedUsers.includes(authorId))
         return;
-    if (cfg.bannedWords.some((w) => w && content.toLowerCase().includes(w.toLowerCase())))
+    if (content && cfg.bannedWords.some((w) => w && content.toLowerCase().includes(w.toLowerCase())))
         return;
     const isMentioned = Array.isArray(message.mentions) && message.mentions.some((u) => u?.id === selfId);
     const isDm = !guildId && channel?.type === 1;
     const isGroupDm = !guildId && channel?.type === 3;
     let shouldReply = false;
-    if (cfg.freeWillChannels.includes(channelId)) {
+    if (cfg.freeWillChannels.includes(channelId))
         shouldReply = true;
-    }
-    else if (cfg.global) {
+    else if (cfg.global)
         shouldReply = true;
-    }
-    else if (guildId && cfg.enabledServers.includes(guildId) && isMentioned) {
+    else if (guildId && cfg.enabledServers.includes(guildId) && isMentioned)
         shouldReply = true;
-    }
-    else if (cfg.enabledChannels.includes(channelId) && isMentioned) {
+    else if (cfg.enabledChannels.includes(channelId) && isMentioned)
         shouldReply = true;
-    }
-    else if (isDm && cfg.dmUsers.includes(authorId)) {
+    else if (isDm && cfg.dmUsers.includes(authorId))
         shouldReply = true;
-    }
-    else if (isGroupDm && cfg.enabledGroups.includes(channelId)) {
+    else if (isGroupDm && cfg.enabledGroups.includes(channelId))
         shouldReply = true;
-    }
-    else if (isGroupDm && cfg.enabledGroupsMention.includes(channelId) && isMentioned) {
+    else if (isGroupDm && cfg.enabledGroupsMention.includes(channelId) && isMentioned)
         shouldReply = true;
-    }
     if (!shouldReply)
         return;
-    await sendTyping(channelId);
-    try {
-        const reply = await generateAiReply(authorId, content);
-        await sendChannelMessage(channelId, reply, cfg.disablePing ? undefined : message.id);
+    const promptText = content || "Describe this image.";
+    if (!cfg.enableBatching) {
+        await processAiDispatch(message, channel, promptText, imageUrls);
+        return;
     }
-    catch {
-        // Ignore AI reply errors silently so chat doesn't break
+    const batchKey = `${channelId}:${authorId}`;
+    const existing = pendingBatches.get(batchKey);
+    if (existing) {
+        clearTimeout(existing.timer);
+        existing.texts.push(promptText);
+        existing.images.push(...imageUrls);
+        existing.lastMessage = message;
+        existing.channel = channel;
     }
+    const entry = existing || {
+        timer: null,
+        texts: [promptText],
+        images: [...imageUrls],
+        lastMessage: message,
+        channel,
+    };
+    const windowMs = Math.max(1, Math.min(15, cfg.batchWindowSec || 4)) * 1000;
+    entry.timer = setTimeout(() => {
+        pendingBatches.delete(batchKey);
+        void processAiDispatch(entry.lastMessage, entry.channel, entry.texts.join("\n"), entry.images);
+    }, windowMs);
+    pendingBatches.set(batchKey, entry);
+}
+function clearAiBatches() {
+    for (const batch of pendingBatches.values()) {
+        clearTimeout(batch.timer);
+    }
+    pendingBatches.clear();
 }const RPC_SOCKET_ID = "ChroloRPC";
 const ACTIVITY_TYPES = [
     { value: 0, label: "Playing" },
@@ -1758,17 +2246,31 @@ function registerChroloCommands() {
     // /chrolo-ai
     unreg.push(commands.registerCommand({
         name: "chrolo-ai",
-        description: "Ask Chrolo AI or toggle AI auto-reply in this channel",
+        description: "Ask Chrolo Dango AI (Fast/Deep + Web Search) or toggle channel auto-reply",
         options: [
-            { name: "prompt", description: "Prompt to ask AI", type: 3, required: false },
+            { name: "prompt", description: "Prompt to ask AI (prefix with !! to force Deep model)", type: 3, required: false },
+            { name: "deep", description: "Force Deep model for this question", type: 5, required: false },
+            { name: "web", description: "Force web search (DuckDuckGo / Brave) for this question", type: 5, required: false },
             { name: "toggle_channel", description: "Toggle AI auto-reply in this channel", type: 5, required: false },
+            { name: "reset_history", description: "Clear your AI conversation history", type: 5, required: false },
             { name: "send", description: "Send AI reply publicly to chat", type: 5, required: false },
         ],
         execute: async (args, ctx) => {
             const prompt = getArg(args, "prompt");
+            const forceDeep = Boolean(getArg(args, "deep"));
+            const forceWebSearch = Boolean(getArg(args, "web"));
             const toggleCh = getArg(args, "toggle_channel");
+            const resetHist = Boolean(getArg(args, "reset_history"));
             const pub = Boolean(getArg(args, "send"));
             const s = getStorage();
+            const selfId = getCurrentUserId() || "self";
+            if (resetHist) {
+                delete s.ai.history[selfId];
+                if (!prompt && !toggleCh) {
+                    sendEphemeral(ctx.channel.id, "Cleared your AI conversation history.");
+                    return;
+                }
+            }
             if (toggleCh) {
                 const idx = s.ai.enabledChannels.indexOf(ctx.channel.id);
                 if (idx >= 0) {
@@ -1783,16 +2285,21 @@ function registerChroloCommands() {
                     return;
             }
             if (!prompt) {
-                sendEphemeral(ctx.channel.id, "Provide a `prompt` or set `toggle_channel: true`.");
+                sendEphemeral(ctx.channel.id, "Provide a `prompt`, `toggle_channel: true`, or `reset_history: true`.");
                 return;
             }
-            const selfId = getCurrentUserId() || "self";
             try {
-                const reply = await generateAiReply(selfId, prompt);
-                if (pub)
-                    await sendChannelMessage(ctx.channel.id, reply);
-                else
-                    sendEphemeral(ctx.channel.id, reply);
+                const reply = await generateAiReply(selfId, prompt, {
+                    forceDeep,
+                    forceWebSearch,
+                    locationLabel: ctx.channel.name ? `#${ctx.channel.name}` : undefined,
+                });
+                if (pub) {
+                    await sendChannelMessage(ctx.channel.id, reply.slice(0, 1950));
+                }
+                else {
+                    sendEphemeral(ctx.channel.id, reply.slice(0, 1950));
+                }
             }
             catch (e) {
                 sendEphemeral(ctx.channel.id, `AI error: ${e?.message || e}`);
@@ -2145,7 +2652,7 @@ async function handleChatPrefixCommand(message) {
 const TABS = [
     { key: "general", label: "General" },
     { key: "rpc", label: "RPC Studio" },
-    { key: "ai", label: "AI" },
+    { key: "ai", label: "AI (Dango)" },
     { key: "tools", label: "Quests & Clone" },
     { key: "auto", label: "Automation" },
 ];
@@ -2243,7 +2750,7 @@ function ToggleRow({ label, subLabel, value, onValueChange, accent = COLORS.acce
 function FieldInput({ label, value, placeholder, onChange, keyboardType = "default", multiline = false, }) {
     return (common.React.createElement(View, { style: { marginBottom: 10 } },
         common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "600", marginBottom: 5 } }, label),
-        common.React.createElement(TextInput, { value: value ?? "", placeholder: placeholder || "", placeholderTextColor: "#5C606B", keyboardType: keyboardType, multiline: multiline, onChangeText: onChange, style: {
+        common.React.createElement(TextInput, { value: value ?? "", placeholder: placeholder || "", placeholderTextColor: "#5C606B", keyboardType: keyboardType, multiline: multiline, autoCapitalize: "none", autoCorrect: false, onChangeText: onChange, style: {
                 backgroundColor: COLORS.inputBg,
                 color: COLORS.text,
                 borderRadius: 10,
@@ -2337,6 +2844,7 @@ function Settings() {
     const [welcomeGuild, setWelcomeGuild] = common.React.useState("");
     const [welcomeCh, setWelcomeCh] = common.React.useState("");
     const [welcomeText, setWelcomeText] = common.React.useState("Welcome {user} to {server}! Member #{count}");
+    const [aiTestOut, setAiTestOut] = common.React.useState("");
     common.React.useEffect(() => {
         const unsubQ = questRunner.subscribe(forceUpdate);
         const unsubC = serverCloner.subscribe(forceUpdate);
@@ -2636,6 +3144,129 @@ function Settings() {
                         toasts.showToast("RPC cleared");
                     } })))),
         tab === "ai" && (common.React.createElement(common.React.Fragment, null,
+            common.React.createElement(SectionCard, { title: "Fast Model (Primary)", subtitle: "Connect OpenAI, Gemini, Anthropic, Groq, OpenRouter, DeepSeek, Ollama, or any Base URL.", accent: "#A855F7" },
+                common.React.createElement(ChipRow, { label: "Provider", options: AI_PROVIDERS.map((p) => ({ value: p.id, label: p.label })), selected: s.ai.fastProvider, onSelect: (val) => {
+                        const meta = AI_PROVIDERS.find((p) => p.id === val);
+                        s.ai.fastProvider = val;
+                        if (meta) {
+                            if (!s.ai.fastBaseUrl || AI_PROVIDERS.some((p) => p.defaultBaseUrl === s.ai.fastBaseUrl)) {
+                                s.ai.fastBaseUrl = meta.defaultBaseUrl;
+                            }
+                            if (meta.defaultModel && (!s.ai.fastModel || AI_PROVIDERS.some((p) => p.defaultModel === s.ai.fastModel))) {
+                                s.ai.fastModel = meta.defaultModel;
+                            }
+                        }
+                        forceUpdate();
+                    } }),
+                common.React.createElement(FieldInput, { label: "Fast Model ID (or provider:model_id)", value: s.ai.fastModel, placeholder: "e.g. gemini-2.5-flash, gpt-4o-mini, deepseek-v4-flash-free", onChange: (v) => {
+                        s.ai.fastModel = v;
+                    } }),
+                common.React.createElement(FieldInput, { label: "Fast API Key", value: s.ai.fastApiKey, placeholder: "sk-... / AIza... / gsk_... (blank if free/local)", onChange: (v) => {
+                        s.ai.fastApiKey = v;
+                    } }),
+                common.React.createElement(FieldInput, { label: "Fast Base URL (Optional Override)", value: s.ai.fastBaseUrl, placeholder: "e.g. https://api.openai.com/v1 or http://127.0.0.1:11434/v1", onChange: (v) => {
+                        s.ai.fastBaseUrl = v;
+                    } }),
+                common.React.createElement(ActionButton, { title: "Test Fast Model", color: "#A855F7", onPress: () => {
+                        setAiTestOut("Testing Fast model...");
+                        testAiTier("fast")
+                            .then((res) => {
+                            setAiTestOut(res);
+                            toasts.showToast("Fast model OK");
+                        })
+                            .catch((e) => {
+                            const msg = `Fast error: ${e?.message || e}`;
+                            setAiTestOut(msg);
+                            toasts.showToast(msg);
+                        });
+                    } }),
+                aiTestOut ? (common.React.createElement(View, { style: { marginTop: 8 } },
+                    common.React.createElement(components.Codeblock, null, aiTestOut))) : null),
+            common.React.createElement(SectionCard, { title: "Deep Model & Dango Routing", subtitle: "Optional heavier model for complex prompts, code, !!prefix, or automatic error fallback.", accent: "#EC4899" },
+                common.React.createElement(ToggleRow, { label: "Auto Route (Fast \u2194 Deep)", subLabel: "Routes complex/code/!! messages to Deep model automatically when set.", value: s.ai.autoRoute, accent: "#EC4899", onValueChange: (v) => {
+                        s.ai.autoRoute = v;
+                        forceUpdate();
+                    } }),
+                common.React.createElement(ToggleRow, { label: "Fallback on Error", subLabel: "Automatically retries with the alternate model if one provider fails.", value: s.ai.fallbackOnError, accent: "#EC4899", onValueChange: (v) => {
+                        s.ai.fallbackOnError = v;
+                        forceUpdate();
+                    } }),
+                common.React.createElement(ToggleRow, { label: "Show Model Badge in Replies", subLabel: "Appends subtle [fast/deep: provider:model] footer.", value: s.ai.showModelBadge, onValueChange: (v) => {
+                        s.ai.showModelBadge = v;
+                        forceUpdate();
+                    } }),
+                common.React.createElement(View, { style: { marginTop: 10 } },
+                    common.React.createElement(ChipRow, { label: "Deep Provider", options: AI_PROVIDERS.map((p) => ({ value: p.id, label: p.label })), selected: s.ai.deepProvider, onSelect: (val) => {
+                            const meta = AI_PROVIDERS.find((p) => p.id === val);
+                            s.ai.deepProvider = val;
+                            if (meta && (!s.ai.deepBaseUrl || AI_PROVIDERS.some((p) => p.defaultBaseUrl === s.ai.deepBaseUrl))) {
+                                s.ai.deepBaseUrl = meta.defaultBaseUrl;
+                            }
+                            forceUpdate();
+                        } }),
+                    common.React.createElement(FieldInput, { label: "Deep Model ID (leave blank to disable)", value: s.ai.deepModel, placeholder: "e.g. gpt-4o, claude-sonnet-4-20250514, gemini-2.5-pro", onChange: (v) => {
+                            s.ai.deepModel = v;
+                        } }),
+                    common.React.createElement(FieldInput, { label: "Deep API Key (falls back to Fast API Key if blank)", value: s.ai.deepApiKey, placeholder: "Optional separate API key", onChange: (v) => {
+                            s.ai.deepApiKey = v;
+                        } }),
+                    common.React.createElement(FieldInput, { label: "Deep Base URL (Optional Override)", value: s.ai.deepBaseUrl, placeholder: "Custom Deep endpoint URL", onChange: (v) => {
+                            s.ai.deepBaseUrl = v;
+                        } }),
+                    common.React.createElement(ActionButton, { title: "Test Deep Model", color: "#EC4899", onPress: () => {
+                            setAiTestOut("Testing Deep model...");
+                            testAiTier("deep")
+                                .then((res) => {
+                                setAiTestOut(res);
+                                toasts.showToast("Deep model OK");
+                            })
+                                .catch((e) => {
+                                const msg = `Deep error: ${e?.message || e}`;
+                                setAiTestOut(msg);
+                                toasts.showToast(msg);
+                            });
+                        } }))),
+            common.React.createElement(SectionCard, { title: "Dango Tools & Context", subtitle: "Web search, URL reading, vision, reply quotes, and message batching.", accent: "#06B6D4" },
+                common.React.createElement(ToggleRow, { label: "Contextual System Prompt", subLabel: "Includes current time, sender name, and server/channel context.", value: s.ai.enableContextualPrompt, accent: "#06B6D4", onValueChange: (v) => {
+                        s.ai.enableContextualPrompt = v;
+                        forceUpdate();
+                    } }),
+                common.React.createElement(ToggleRow, { label: "Reply Quote Context", subLabel: "Feeds the quoted message into the AI when someone replies.", value: s.ai.enableReplyContext, accent: "#06B6D4", onValueChange: (v) => {
+                        s.ai.enableReplyContext = v;
+                        forceUpdate();
+                    } }),
+                common.React.createElement(ToggleRow, { label: "Image Understanding (Vision)", subLabel: "Passes attached images straight to supported models.", value: s.ai.enableVision, accent: "#06B6D4", onValueChange: (v) => {
+                        s.ai.enableVision = v;
+                        forceUpdate();
+                    } }),
+                common.React.createElement(ToggleRow, { label: "Website URL Reader", subLabel: "Fetches and reads web links shared in messages.", value: s.ai.enableWebsiteTools, accent: "#06B6D4", onValueChange: (v) => {
+                        s.ai.enableWebsiteTools = v;
+                        forceUpdate();
+                    } }),
+                common.React.createElement(ToggleRow, { label: "DuckDuckGo Web Search (Free)", subLabel: "Searches DuckDuckGo for current/live questions (no key needed).", value: s.ai.enableDuckDuckGo, accent: "#06B6D4", onValueChange: (v) => {
+                        s.ai.enableDuckDuckGo = v;
+                        forceUpdate();
+                    } }),
+                common.React.createElement(ToggleRow, { label: "Brave Search API", subLabel: "Uses Brave Search instead of DuckDuckGo when API key is set.", value: s.ai.enableBraveSearch, accent: "#06B6D4", onValueChange: (v) => {
+                        s.ai.enableBraveSearch = v;
+                        forceUpdate();
+                    } }),
+                s.ai.enableBraveSearch && (common.React.createElement(View, { style: { marginTop: 8 } },
+                    common.React.createElement(FieldInput, { label: "Brave Search API Key", value: s.ai.braveApiKey, placeholder: "BSA...", onChange: (v) => {
+                            s.ai.braveApiKey = v;
+                        } }))),
+                common.React.createElement(ToggleRow, { label: "Gemini Google Search Grounding", subLabel: "Enables built-in Google Search grounding when using Google Gemini.", value: s.ai.geminiSearch, accent: "#06B6D4", onValueChange: (v) => {
+                        s.ai.geminiSearch = v;
+                        forceUpdate();
+                    } }),
+                common.React.createElement(ToggleRow, { label: "Message Batching (Debounce)", subLabel: "Combines rapid consecutive messages from the same user before replying.", value: s.ai.enableBatching, accent: "#06B6D4", onValueChange: (v) => {
+                        s.ai.enableBatching = v;
+                        forceUpdate();
+                    } }),
+                s.ai.enableBatching && (common.React.createElement(View, { style: { marginTop: 8 } },
+                    common.React.createElement(FieldInput, { label: "Batch Window (seconds)", value: String(s.ai.batchWindowSec || 4), keyboardType: "numeric", onChange: (v) => {
+                            s.ai.batchWindowSec = parseInt(v, 10) || 4;
+                        } })))),
             common.React.createElement(SectionCard, { title: "AI Persona & Behavior", accent: "#A855F7" },
                 common.React.createElement(ToggleRow, { label: "Global AI Mode", subLabel: "Reply to incoming messages everywhere.", value: s.ai.global, accent: "#A855F7", onValueChange: (v) => {
                         s.ai.global = v;
@@ -2657,8 +3288,11 @@ function Settings() {
                         } }),
                     common.React.createElement(FieldInput, { label: "Rules", value: s.ai.rules, multiline: true, onChange: (v) => {
                             s.ai.rules = v;
+                        } }),
+                    common.React.createElement(FieldInput, { label: "Max History Messages Per User", value: String(s.ai.maxHistory || 10), keyboardType: "numeric", onChange: (v) => {
+                            s.ai.maxHistory = parseInt(v, 10) || 10;
                         } }))),
-            common.React.createElement(SectionCard, { title: "Targeting (Comma-Separated IDs)" },
+            common.React.createElement(SectionCard, { title: "Targeting & Image Gen" },
                 common.React.createElement(FieldInput, { label: "Enabled Channels (Mention)", value: s.ai.enabledChannels.join(", "), placeholder: "Channel IDs...", onChange: (v) => {
                         s.ai.enabledChannels = parseCsvList(v);
                     } }),
@@ -2673,16 +3307,6 @@ function Settings() {
                     } }),
                 common.React.createElement(FieldInput, { label: "Blocked User IDs", value: s.ai.blockedUsers.join(", "), placeholder: "User IDs...", onChange: (v) => {
                         s.ai.blockedUsers = parseCsvList(v);
-                    } })),
-            common.React.createElement(SectionCard, { title: "AI Providers & API Keys" },
-                common.React.createElement(FieldInput, { label: "Chat Completions Endpoint", value: s.ai.endpoint, onChange: (v) => {
-                        s.ai.endpoint = v;
-                    } }),
-                common.React.createElement(FieldInput, { label: "Chat Model", value: s.ai.model, onChange: (v) => {
-                        s.ai.model = v;
-                    } }),
-                common.React.createElement(FieldInput, { label: "Chat API Key (optional)", value: s.ai.apiKey, placeholder: "Bearer token if required", onChange: (v) => {
-                        s.ai.apiKey = v;
                     } }),
                 common.React.createElement(FieldInput, { label: "Nvidia SD3 API Key (/chrolo-img)", value: s.ai.nvidiaApiKey, placeholder: "nvapi-...", onChange: (v) => {
                         s.ai.nvidiaApiKey = v;
@@ -2921,6 +3545,7 @@ var index = {
         clearRpc();
         stopSchedulers();
         clearAllMimics();
+        clearAiBatches();
         questRunner.stopAll();
         serverCloner.stop();
         _vendetta.logger.log("Chrolo Revenge plugin unloaded.");

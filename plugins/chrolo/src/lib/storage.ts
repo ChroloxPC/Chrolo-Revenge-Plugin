@@ -37,6 +37,64 @@ export interface WelcomerRule {
     textMessage: string;
 }
 
+export type AiProviderId =
+    | "opencode"
+    | "openai"
+    | "google"
+    | "anthropic"
+    | "groq"
+    | "openrouter"
+    | "deepseek"
+    | "xai"
+    | "mistral"
+    | "nvidia"
+    | "ollama"
+    | "custom";
+
+export interface ChroloAiConfig {
+    global: boolean;
+    enabledServers: string[];
+    enabledChannels: string[];
+    dmUsers: string[];
+    enabledGroups: string[];
+    enabledGroupsMention: string[];
+    freeWillChannels: string[];
+    aiName: string;
+    backstory: string;
+    personality: string;
+    rules: string;
+    bannedWords: string[];
+    disablePing: boolean;
+    blockedUsers: string[];
+    endpoint: string;
+    model: string;
+    apiKey: string;
+    nvidiaApiKey: string;
+    fastProvider: AiProviderId;
+    fastModel: string;
+    fastApiKey: string;
+    fastBaseUrl: string;
+    deepProvider: AiProviderId;
+    deepModel: string;
+    deepApiKey: string;
+    deepBaseUrl: string;
+    autoRoute: boolean;
+    fallbackOnError: boolean;
+    showModelBadge: boolean;
+    enableContextualPrompt: boolean;
+    enableReplyContext: boolean;
+    enableVision: boolean;
+    enableWebsiteTools: boolean;
+    enableDuckDuckGo: boolean;
+    enableBraveSearch: boolean;
+    braveApiKey: string;
+    geminiSearch: boolean;
+    enableBatching: boolean;
+    batchWindowSec: number;
+    maxHistory: number;
+    history: Record<string, Array<{ role: "user" | "assistant"; content: string }>>;
+}
+
 export interface ChroloStorage {
     masterEnabled: boolean;
     prefix: string;
@@ -57,27 +115,7 @@ export interface ChroloStorage {
         startTime: number;
         logs: AfkLogEntry[];
     };
-    ai: {
-        global: boolean;
-        enabledServers: string[];
-        enabledChannels: string[];
-        dmUsers: string[];
-        enabledGroups: string[];
-        enabledGroupsMention: string[];
-        freeWillChannels: string[];
-        aiName: string;
-        backstory: string;
-        personality: string;
-        rules: string;
-        bannedWords: string[];
-        disablePing: boolean;
-        blockedUsers: string[];
-        endpoint: string;
-        model: string;
-        apiKey: string;
-        nvidiaApiKey: string;
-        history: Record<string, Array<{ role: "user" | "assistant"; content: string }>>;
-    };
+    ai: ChroloAiConfig;
     rpc: {
         enabled: boolean;
         type: number;
@@ -124,7 +162,7 @@ export interface ChroloStorage {
     qr: Record<string, { img: string; id?: string }>;
 }
 
-const DEFAULT_AI = {
+const DEFAULT_AI: ChroloAiConfig = {
     global: false,
     enabledServers: [] as string[],
     enabledChannels: [] as string[],
@@ -133,9 +171,9 @@ const DEFAULT_AI = {
     enabledGroupsMention: [] as string[],
     freeWillChannels: [] as string[],
     aiName: "Chrolo",
-    backstory: "You are Chrolo, a helpful and witty AI assistant.",
-    personality: "Friendly, helpful, and sometimes sarcastic.",
-    rules: "Keep responses concise. Do not ping @everyone.",
+    backstory: "You are Chrolo, an intelligent, versatile AI assistant powered by Dango routing.",
+    personality: "Helpful, concise, sharp, and adaptable.",
+    rules: "Keep responses accurate and readable. Do not ping @everyone.",
     bannedWords: ["age", "year old", "y/o", "birth"],
     disablePing: false,
     blockedUsers: [] as string[],
@@ -143,6 +181,28 @@ const DEFAULT_AI = {
     model: "deepseek-v4-flash-free",
     apiKey: "",
     nvidiaApiKey: "",
+    fastProvider: "opencode",
+    fastModel: "deepseek-v4-flash-free",
+    fastApiKey: "",
+    fastBaseUrl: "",
+    deepProvider: "openai",
+    deepModel: "",
+    deepApiKey: "",
+    deepBaseUrl: "",
+    autoRoute: true,
+    fallbackOnError: true,
+    showModelBadge: false,
+    enableContextualPrompt: true,
+    enableReplyContext: true,
+    enableVision: true,
+    enableWebsiteTools: true,
+    enableDuckDuckGo: true,
+    enableBraveSearch: false,
+    braveApiKey: "",
+    geminiSearch: true,
+    enableBatching: false,
+    batchWindowSec: 4,
+    maxHistory: 10,
     history: {} as Record<string, Array<{ role: "user" | "assistant"; content: string }>>,
 };
 
