@@ -171,7 +171,7 @@ const DEFAULT_AI: ChroloAiConfig = {
     enabledGroupsMention: [] as string[],
     freeWillChannels: [] as string[],
     aiName: "Chrolo",
-    backstory: "You are Chrolo, an intelligent, versatile AI assistant powered by Dango routing.",
+    backstory: "You are Chrolo, an intelligent, versatile AI assistant.",
     personality: "Helpful, concise, sharp, and adaptable.",
     rules: "Keep responses accurate and readable. Do not ping @everyone.",
     bannedWords: ["age", "year old", "y/o", "birth"],

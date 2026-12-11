@@ -151,7 +151,7 @@ export function registerChroloCommands(): Array<() => void> {
     unreg.push(
         registerCommand({
             name: "chrolo-ai",
-            description: "Ask Chrolo Dango AI (Fast/Deep + Web Search) or toggle channel auto-reply",
+            description: "Ask Chrolo AI (Fast/Deep + Web Search) or toggle channel auto-reply",
             options: [
                 { name: "prompt", description: "Prompt to ask AI (prefix with !! to force Deep model)", type: 3, required: false },
                 { name: "deep", description: "Force Deep model for this question", type: 5, required: false },

@@ -4,7 +4,7 @@
 
 **All-in-One Revenge / Vendetta Plugin Suite for Discord Android**
 
-*Multi-Provider Dango AI Engine • PlayStation 5 & Game Spoofing RPC Studio • Quest Auto-Completer • Server Cloner • Automation Suite*
+*Multi-Provider AI Engine • PlayStation 5 & Game Spoofing RPC Studio • Quest Auto-Completer • Server Cloner • Automation Suite*
 
 <p>
   <a href="https://github.com/ChroloxPC/Chrolo-Revenge-Plugin/actions/workflows/pages.yml">
@@ -49,7 +49,7 @@ https://raw.githubusercontent.com/ChroloxPC/Chrolo-Revenge-Plugin/main/dist/chro
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>🧠 AI (Dango Engine)</h3>
+      <h3>🧠 AI Studio (Multi-Provider)</h3>
       <ul>
         <li><strong>12 AI Providers</strong>: OpenCode, OpenAI, Google Gemini, Anthropic, Groq, OpenRouter, DeepSeek, xAI, Mistral, Nvidia NIM, Ollama, or any Custom Base URL</li>
         <li><strong>Dual-Model Routing</strong>: Separate <em>Fast</em> &amp; <em>Deep</em> models with complexity auto-routing, <code>!!</code> force-deep prefix, and automatic error fallback</li>
@@ -96,7 +96,7 @@ https://raw.githubusercontent.com/ChroloxPC/Chrolo-Revenge-Plugin/main/dist/chro
 | Command | Description | Key Options |
 | :--- | :--- | :--- |
 | `/chrolo` | Show live plugin status and command overview | — |
-| `/chrolo-ai` | Ask Dango AI or toggle channel auto-reply | `prompt`, `deep`, `web`, `toggle_channel`, `reset_history`, `send` |
+| `/chrolo-ai` | Ask Chrolo AI or toggle channel auto-reply | `prompt`, `deep`, `web`, `toggle_channel`, `reset_history`, `send` |
 | `/chrolo-img` | Generate an image using Nvidia SD3 Medium | `prompt` |
 | `/chrolo-rpc` | Control Rich Presence, PS5/Crunchyroll spoof, or games | `enabled`, `spoof`, `game`, `type`, `name`, `details`, `state` |
 | `/chrolo-quests` | Auto-complete or list active Discord quests | `action` (`start` / `stop` / `list`) |
@@ -116,7 +116,7 @@ https://raw.githubusercontent.com/ChroloxPC/Chrolo-Revenge-Plugin/main/dist/chro
 
 ## 🤖 Supported AI Providers
 
-You can pick a provider directly in **Settings → AI (Dango)**, override any **Base URL**, or type `provider:model_id` (e.g. `google:gemini-2.5-flash`, `openai:gpt-4o`, `anthropic:claude-sonnet-4-20250514`, `groq:llama-3.3-70b-versatile`):
+You can pick a provider directly in **Settings → AI Studio**, override any **Base URL**, or type `provider:model_id` (e.g. `google:gemini-2.5-flash`, `openai:gpt-4o`, `anthropic:claude-sonnet-4-20250514`, `groq:llama-3.3-70b-versatile`):
 
 | Provider | Protocol | Default Base URL | Default Model |
 | :--- | :--- | :--- | :--- |
@@ -153,7 +153,7 @@ chrolo-revenge/
         │   ├── discord.ts           # Metro store wrappers, RestAPI & message helpers
         │   └── storage.ts           # MMKV-backed persistent config schema
         ├── modules/
-        │   ├── ai.ts                # Dango dual-model AI engine, tools & vision
+        │   ├── ai.ts                # Dual-model AI engine, tools & vision
         │   ├── automation.ts        # AFK, reactions, mimic, mirror, schedulers, welcomer
         │   ├── cloner.ts            # Server structure & emoji cloner
         │   ├── quests.ts            # Discord Quest auto-completer

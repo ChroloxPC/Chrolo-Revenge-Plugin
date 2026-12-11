@@ -126,7 +126,7 @@ function delay(ms) {
     enabledGroupsMention: [],
     freeWillChannels: [],
     aiName: "Chrolo",
-    backstory: "You are Chrolo, an intelligent, versatile AI assistant powered by Dango routing.",
+    backstory: "You are Chrolo, an intelligent, versatile AI assistant.",
     personality: "Helpful, concise, sharp, and adaptable.",
     rules: "Keep responses accurate and readable. Do not ping @everyone.",
     bannedWords: ["age", "year old", "y/o", "birth"],
@@ -570,7 +570,7 @@ function resolveTierSpec(tier) {
     const rawBase = (tier === "fast" ? cfg.fastBaseUrl || "" : cfg.deepBaseUrl || "").trim();
     if (!rawModel && tier === "deep")
         return null;
-    // Support Dango-style "provider:model_id" prefix (e.g. "google:gemini-2.5-flash")
+    // Support "provider:model_id" prefix (e.g. "google:gemini-2.5-flash")
     let provider = rawProvider || "opencode";
     let modelId = rawModel;
     const colonIdx = rawModel.indexOf(":");
@@ -887,7 +887,7 @@ async function generateAiReplyDetailed(userId, rawPrompt, options = {}) {
     const primary = (chosenTier === "deep" ? deepSpec : fastSpec);
     const secondary = chosenTier === "deep" ? fastSpec : deepSpec;
     const cleanPrompt = rawPrompt.trim().replace(/^!!\s*/, "");
-    // Gather Dango tool & context enrichments
+    // Gather tool & context enrichments
     const extraContext = [];
     if (options.replyContext) {
         extraContext.push(options.replyContext);
@@ -1041,7 +1041,7 @@ function splitMessageChunks(text, maxLen = 1950) {
         chunks.push(rest);
     return chunks;
 }
-// Dango-style message batching buffer per channel+author
+// Message batching buffer per channel+author
 const pendingBatches = new Map();
 async function processAiDispatch(message, channel, combinedText, imageUrls) {
     const cfg = getStorage().ai;
@@ -2246,7 +2246,7 @@ function registerChroloCommands() {
     // /chrolo-ai
     unreg.push(commands.registerCommand({
         name: "chrolo-ai",
-        description: "Ask Chrolo Dango AI (Fast/Deep + Web Search) or toggle channel auto-reply",
+        description: "Ask Chrolo AI (Fast/Deep + Web Search) or toggle channel auto-reply",
         options: [
             { name: "prompt", description: "Prompt to ask AI (prefix with !! to force Deep model)", type: 3, required: false },
             { name: "deep", description: "Force Deep model for this question", type: 5, required: false },
@@ -2652,7 +2652,7 @@ async function handleChatPrefixCommand(message) {
 const TABS = [
     { key: "general", label: "General" },
     { key: "rpc", label: "RPC Studio" },
-    { key: "ai", label: "AI (Dango)" },
+    { key: "ai", label: "AI Studio" },
     { key: "tools", label: "Quests & Clone" },
     { key: "auto", label: "Automation" },
 ];
@@ -3182,7 +3182,7 @@ function Settings() {
                     } }),
                 aiTestOut ? (common.React.createElement(View, { style: { marginTop: 8 } },
                     common.React.createElement(components.Codeblock, null, aiTestOut))) : null),
-            common.React.createElement(SectionCard, { title: "Deep Model & Dango Routing", subtitle: "Optional heavier model for complex prompts, code, !!prefix, or automatic error fallback.", accent: "#EC4899" },
+            common.React.createElement(SectionCard, { title: "Deep Model & Smart Routing", subtitle: "Optional heavier model for complex prompts, code, !!prefix, or automatic error fallback.", accent: "#EC4899" },
                 common.React.createElement(ToggleRow, { label: "Auto Route (Fast \u2194 Deep)", subLabel: "Routes complex/code/!! messages to Deep model automatically when set.", value: s.ai.autoRoute, accent: "#EC4899", onValueChange: (v) => {
                         s.ai.autoRoute = v;
                         forceUpdate();
@@ -3226,7 +3226,7 @@ function Settings() {
                                 toasts.showToast(msg);
                             });
                         } }))),
-            common.React.createElement(SectionCard, { title: "Dango Tools & Context", subtitle: "Web search, URL reading, vision, reply quotes, and message batching.", accent: "#06B6D4" },
+            common.React.createElement(SectionCard, { title: "AI Tools & Context", subtitle: "Web search, URL reading, vision, reply quotes, and message batching.", accent: "#06B6D4" },
                 common.React.createElement(ToggleRow, { label: "Contextual System Prompt", subLabel: "Includes current time, sender name, and server/channel context.", value: s.ai.enableContextualPrompt, accent: "#06B6D4", onValueChange: (v) => {
                         s.ai.enableContextualPrompt = v;
                         forceUpdate();

@@ -63,7 +63,7 @@ function resolveTierSpec(tier: "fast" | "deep"): ResolvedModelSpec | null {
 
     if (!rawModel && tier === "deep") return null;
 
-    // Support Dango-style "provider:model_id" prefix (e.g. "google:gemini-2.5-flash")
+    // Support "provider:model_id" prefix (e.g. "google:gemini-2.5-flash")
     let provider: AiProviderId = rawProvider || "opencode";
     let modelId = rawModel;
     const colonIdx = rawModel.indexOf(":");
@@ -430,7 +430,7 @@ export async function generateAiReplyDetailed(
 
     const cleanPrompt = rawPrompt.trim().replace(/^!!\s*/, "");
 
-    // Gather Dango tool & context enrichments
+    // Gather tool & context enrichments
     const extraContext: string[] = [];
     if (options.replyContext) {
         extraContext.push(options.replyContext);
@@ -605,7 +605,7 @@ function splitMessageChunks(text: string, maxLen = 1950): string[] {
     return chunks;
 }
 
-// Dango-style message batching buffer per channel+author
+// Message batching buffer per channel+author
 const pendingBatches = new Map<
     string,
     {

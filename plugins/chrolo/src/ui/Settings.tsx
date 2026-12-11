@@ -25,7 +25,7 @@ type TabKey = "general" | "rpc" | "ai" | "tools" | "auto";
 const TABS: Array<{ key: TabKey; label: string }> = [
     { key: "general", label: "General" },
     { key: "rpc", label: "RPC Studio" },
-    { key: "ai", label: "AI (Dango)" },
+    { key: "ai", label: "AI Studio" },
     { key: "tools", label: "Quests & Clone" },
     { key: "auto", label: "Automation" },
 ];
@@ -1047,7 +1047,7 @@ export default function Settings() {
                     </SectionCard>
 
                     <SectionCard
-                        title="Deep Model & Dango Routing"
+                        title="Deep Model & Smart Routing"
                         subtitle="Optional heavier model for complex prompts, code, !!prefix, or automatic error fallback."
                         accent="#EC4899"
                     >
@@ -1139,7 +1139,7 @@ export default function Settings() {
                     </SectionCard>
 
                     <SectionCard
-                        title="Dango Tools & Context"
+                        title="AI Tools & Context"
                         subtitle="Web search, URL reading, vision, reply quotes, and message batching."
                         accent="#06B6D4"
                     >
