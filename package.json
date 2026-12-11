@@ -5,6 +5,7 @@
   "type": "module",
   "description": "Chrolo — Revenge / Vendetta-compatible Discord mobile plugin",
   "author": "Chrolo",
+  "license": "ISC",
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit"
