@@ -177,6 +177,9 @@ function delay(ms) {
     deepModel: "",
     deepApiKey: "",
     deepBaseUrl: "",
+    fastModels: [],
+    deepModels: [],
+    multiModelStrategy: "fallback",
     autoRoute: true,
     fallbackOnError: true,
     fallbackToFree: true,
@@ -226,6 +229,10 @@ function initStorage() {
         ...(plugin.storage.ai || {}),
         ...(needsScopeMigration ? { global: false } : {}),
     };
+    if (!Array.isArray(plugin.storage.ai.fastModels))
+        plugin.storage.ai.fastModels = [];
+    if (!Array.isArray(plugin.storage.ai.deepModels))
+        plugin.storage.ai.deepModels = [];
     plugin.storage.rpc = {
         enabled: false,
         type: 0,
@@ -598,28 +605,25 @@ const PROVIDER_IDS = new Set(AI_PROVIDERS.map((p) => p.id));
 function getProviderMeta(id) {
     return AI_PROVIDERS.find((p) => p.id === id) || AI_PROVIDERS[0];
 }
-function resolveTierSpec(tier) {
+function buildModelSpec(tier, rawProvider, rawModel, rawKey, rawBase) {
     const cfg = getStorage().ai;
-    const rawProvider = tier === "fast" ? cfg.fastProvider : cfg.deepProvider;
-    const rawModel = (tier === "fast" ? cfg.fastModel || cfg.model : cfg.deepModel)?.trim() || "";
-    const rawKey = (tier === "fast" ? cfg.fastApiKey || cfg.apiKey : cfg.deepApiKey || cfg.fastApiKey || cfg.apiKey)?.trim() || "";
-    const rawBase = (tier === "fast" ? cfg.fastBaseUrl || "" : cfg.deepBaseUrl || "").trim();
-    if (!rawModel && tier === "deep")
+    const trimmedModel = rawModel.trim();
+    if (!trimmedModel && tier === "deep")
         return null;
     // Support "provider:model_id" prefix (e.g. "google:gemini-2.5-flash")
     let provider = rawProvider || "opencode";
-    let modelId = rawModel;
-    const colonIdx = rawModel.indexOf(":");
+    let modelId = trimmedModel;
+    const colonIdx = trimmedModel.indexOf(":");
     if (colonIdx > 0) {
-        const prefix = rawModel.slice(0, colonIdx).toLowerCase();
+        const prefix = trimmedModel.slice(0, colonIdx).toLowerCase();
         if (PROVIDER_IDS.has(prefix)) {
             provider = prefix;
-            modelId = rawModel.slice(colonIdx + 1).trim();
+            modelId = trimmedModel.slice(colonIdx + 1).trim();
         }
     }
     const meta = getProviderMeta(provider);
-    let baseUrl = rawBase || meta.defaultBaseUrl;
-    if (!rawBase && tier === "fast" && provider === "opencode" && cfg.endpoint) {
+    let baseUrl = rawBase.trim() || meta.defaultBaseUrl;
+    if (!rawBase.trim() && tier === "fast" && provider === "opencode" && cfg.endpoint) {
         baseUrl = cfg.endpoint.replace(/\/chat\/completions\/?$/i, "");
     }
     if (!modelId)
@@ -630,9 +634,124 @@ function resolveTierSpec(tier) {
         tier,
         provider,
         modelId,
-        apiKey: rawKey,
+        apiKey: rawKey.trim(),
         baseUrl: baseUrl.replace(/\/+$/, ""),
     };
+}
+const rrIndex = { fast: 0, deep: 0 };
+function resolveTierSpecs(tier, rotate = false) {
+    const cfg = getStorage().ai;
+    const specs = [];
+    const seen = new Set();
+    const pushUnique = (spec) => {
+        if (!spec)
+            return;
+        const key = `${spec.provider}|${spec.modelId}|${spec.baseUrl}|${spec.apiKey}`;
+        if (!seen.has(key)) {
+            seen.add(key);
+            specs.push(spec);
+        }
+    };
+    const primary = buildModelSpec(tier, tier === "fast" ? cfg.fastProvider : cfg.deepProvider, tier === "fast" ? cfg.fastModel || cfg.model : cfg.deepModel || "", tier === "fast" ? cfg.fastApiKey || cfg.apiKey : cfg.deepApiKey || cfg.fastApiKey || cfg.apiKey, tier === "fast" ? cfg.fastBaseUrl || "" : cfg.deepBaseUrl || "");
+    pushUnique(primary);
+    const pool = tier === "fast" ? cfg.fastModels : cfg.deepModels;
+    if (Array.isArray(pool)) {
+        for (const item of pool) {
+            if (!item || !item.enabled)
+                continue;
+            const fallbackKey = item.apiKey?.trim() ||
+                (tier === "fast" ? cfg.fastApiKey || cfg.apiKey : cfg.deepApiKey || cfg.fastApiKey || cfg.apiKey) ||
+                "";
+            pushUnique(buildModelSpec(tier, item.provider, item.modelId, fallbackKey, item.baseUrl || ""));
+        }
+    }
+    if (rotate && cfg.multiModelStrategy === "round_robin" && specs.length > 1) {
+        const start = rrIndex[tier] % specs.length;
+        rrIndex[tier] = (rrIndex[tier] + 1) % specs.length;
+        return [...specs.slice(start), ...specs.slice(0, start)];
+    }
+    return specs;
+}
+async function discoverModels(provider, rawBaseUrl, rawApiKey) {
+    const meta = getProviderMeta(provider);
+    const baseUrl = (rawBaseUrl.trim() || meta.defaultBaseUrl)
+        .replace(/\/chat\/completions\/?$/i, "")
+        .replace(/\/+$/, "");
+    const apiKey = rawApiKey.trim();
+    if (!baseUrl) {
+        throw new Error(`Enter a Base URL for ${meta.label} first.`);
+    }
+    // 1. Google Gemini native model list
+    if (provider === "google" && baseUrl.includes("generativelanguage.googleapis.com") && !baseUrl.includes("/openai")) {
+        if (!apiKey)
+            throw new Error("Enter your Gemini API Key first to discover models.");
+        const res = await fetchWithTimeout(`${baseUrl}/models?key=${encodeURIComponent(apiKey)}`, { headers: { Accept: "application/json" } }, 8000);
+        if (!res.ok) {
+            const err = await res.text().catch(() => "");
+            throw new Error(formatApiError("Gemini", res.status, err));
+        }
+        const data = await res.json();
+        const models = Array.isArray(data?.models) ? data.models : [];
+        return Array.from(new Set(models
+            .filter((m) => {
+            const methods = m?.supportedGenerationMethods || [];
+            return methods.length === 0 || methods.includes("generateContent");
+        })
+            .map((m) => String(m?.name || "").replace(/^models\//i, ""))
+            .filter(Boolean))).sort();
+    }
+    // 2. Anthropic native model list
+    if (provider === "anthropic" && baseUrl.includes("api.anthropic.com")) {
+        if (!apiKey)
+            throw new Error("Enter your Anthropic API Key first to discover models.");
+        const res = await fetchWithTimeout(`${baseUrl}/models`, {
+            headers: {
+                Accept: "application/json",
+                "x-api-key": apiKey,
+                "anthropic-version": "2023-06-01",
+            },
+        }, 8000);
+        if (!res.ok) {
+            const err = await res.text().catch(() => "");
+            throw new Error(formatApiError("Anthropic", res.status, err));
+        }
+        const data = await res.json();
+        const list = Array.isArray(data?.data) ? data.data : [];
+        return Array.from(new Set(list.map((m) => String(m?.id || "")).filter(Boolean))).sort();
+    }
+    // 3. OpenAI-compatible /models (with Ollama /api/tags fallback)
+    const headers = { Accept: "application/json" };
+    if (apiKey)
+        headers.Authorization = `Bearer ${apiKey}`;
+    const modelsUrl = baseUrl.endsWith("/models") ? baseUrl : `${baseUrl}/models`;
+    const res = await fetchWithTimeout(modelsUrl, { headers }, 8000);
+    if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const arr = Array.isArray(data?.data)
+            ? data.data
+            : Array.isArray(data?.models)
+                ? data.models
+                : Array.isArray(data)
+                    ? data
+                    : [];
+        const ids = Array.from(new Set(arr.map((m) => String(m?.id || m?.name || m || "")).filter(Boolean))).sort();
+        if (ids.length > 0)
+            return ids;
+    }
+    // Ollama fallback (/api/tags)
+    if (provider === "ollama" || baseUrl.includes(":11434")) {
+        const root = baseUrl.replace(/\/v1$/i, "");
+        const tagRes = await fetchWithTimeout(`${root}/api/tags`, { headers }, 5000);
+        if (tagRes.ok) {
+            const tagData = await tagRes.json().catch(() => null);
+            const models = Array.isArray(tagData?.models) ? tagData.models : [];
+            const names = Array.from(new Set(models.map((m) => String(m?.name || "")).filter(Boolean))).sort();
+            if (names.length > 0)
+                return names;
+        }
+    }
+    const errText = await res.text().catch(() => "");
+    throw new Error(formatApiError(provider, res.status, errText || "No models returned."));
 }
 function classifyComplexity(content, historyLen) {
     const text = content.trim();
@@ -983,24 +1102,27 @@ async function callSpec(spec, systemPrompt, history, userPrompt, imageUrls, gemi
 async function generateAiReplyDetailed(userId, rawPrompt, options = {}) {
     const cfg = getStorage().ai;
     const history = cfg.history?.[userId] ?? [];
-    const fastSpec = resolveTierSpec("fast");
-    const deepSpec = resolveTierSpec("deep");
-    if (!fastSpec && !deepSpec) {
+    const fastSpecs = resolveTierSpecs("fast", true);
+    const deepSpecs = resolveTierSpecs("deep", true);
+    if (fastSpecs.length === 0 && deepSpecs.length === 0) {
         throw new Error("No AI model configured.");
     }
     let chosenTier = "fast";
     if (options.tierOverride) {
         chosenTier = options.tierOverride;
     }
-    else if (deepSpec && (options.forceDeep || rawPrompt.trim().startsWith("!!") || (cfg.autoRoute && classifyComplexity(rawPrompt, history.length) === "deep"))) {
+    else if (deepSpecs.length > 0 &&
+        (options.forceDeep ||
+            rawPrompt.trim().startsWith("!!") ||
+            (cfg.autoRoute && classifyComplexity(rawPrompt, history.length) === "deep"))) {
         chosenTier = "deep";
     }
-    if (chosenTier === "deep" && !deepSpec)
+    if (chosenTier === "deep" && deepSpecs.length === 0)
         chosenTier = "fast";
-    if (chosenTier === "fast" && !fastSpec)
+    if (chosenTier === "fast" && fastSpecs.length === 0)
         chosenTier = "deep";
-    const primary = (chosenTier === "deep" ? deepSpec : fastSpec);
-    const secondary = chosenTier === "deep" ? fastSpec : deepSpec;
+    const primaryQueue = chosenTier === "deep" ? deepSpecs : fastSpecs;
+    const secondaryQueue = chosenTier === "deep" ? fastSpecs : deepSpecs;
     const cleanPrompt = rawPrompt.trim().replace(/^!!\s*/, "");
     // Gather tool & context enrichments concurrently
     const extraContext = [];
@@ -1037,49 +1159,58 @@ async function generateAiReplyDetailed(userId, rawPrompt, options = {}) {
     const finalUserPrompt = extraContext.length > 0 ? `${extraContext.join("\n\n")}\n\n[User Message]\n${cleanPrompt}` : cleanPrompt;
     const imageUrls = cfg.enableVision ? options.imageUrls || [] : [];
     let text = "";
-    let usedSpec = primary;
+    let usedSpec = primaryQueue[0];
     let usedFallback = false;
-    try {
-        text = await callSpec(primary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
+    let lastError = null;
+    let succeeded = false;
+    for (let i = 0; i < primaryQueue.length; i++) {
+        const candidate = primaryQueue[i];
+        try {
+            text = await callSpec(candidate, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
+            usedSpec = candidate;
+            usedFallback = i > 0;
+            succeeded = true;
+            break;
+        }
+        catch (err) {
+            lastError = err;
+        }
     }
-    catch (primaryErr) {
-        const canTrySecondary = cfg.fallbackOnError &&
-            secondary &&
-            (secondary.provider !== primary.provider || secondary.modelId !== primary.modelId);
-        let fallbackDone = false;
-        if (canTrySecondary && secondary) {
+    if (!succeeded && cfg.fallbackOnError && secondaryQueue.length > 0) {
+        for (const candidate of secondaryQueue) {
             try {
-                text = await callSpec(secondary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
-                usedSpec = secondary;
+                text = await callSpec(candidate, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
+                usedSpec = candidate;
                 usedFallback = true;
-                fallbackDone = true;
+                succeeded = true;
+                break;
             }
-            catch {
-                // continue to free fallback if enabled
-            }
-        }
-        if (!fallbackDone && cfg.fallbackToFree && primary.provider !== "opencode") {
-            const freeSpec = {
-                tier: primary.tier,
-                provider: "opencode",
-                modelId: "deepseek-v4-flash-free",
-                apiKey: "",
-                baseUrl: "https://opencode.ai/zen/v1",
-            };
-            try {
-                text = await callSpec(freeSpec, systemPrompt, history, finalUserPrompt, [], false);
-                usedSpec = freeSpec;
-                usedFallback = true;
-                fallbackDone = true;
-                toasts.showToast(`Primary AI failed (${String(primaryErr?.message || "").slice(0, 45)}), used free fallback`);
-            }
-            catch {
-                throw primaryErr;
+            catch (err) {
+                lastError = err;
             }
         }
-        if (!fallbackDone) {
-            throw primaryErr;
+    }
+    if (!succeeded && cfg.fallbackToFree && primaryQueue[0]?.provider !== "opencode") {
+        const freeSpec = {
+            tier: chosenTier,
+            provider: "opencode",
+            modelId: "deepseek-v4-flash-free",
+            apiKey: "",
+            baseUrl: "https://opencode.ai/zen/v1",
+        };
+        try {
+            text = await callSpec(freeSpec, systemPrompt, history, finalUserPrompt, [], false);
+            usedSpec = freeSpec;
+            usedFallback = true;
+            succeeded = true;
+            toasts.showToast(`Primary AI failed (${String(lastError?.message || "").slice(0, 45)}), used free fallback`);
         }
+        catch {
+            throw lastError;
+        }
+    }
+    if (!succeeded) {
+        throw lastError || new Error("All AI models failed.");
     }
     if (!text)
         text = "what you mean?";
@@ -1107,14 +1238,29 @@ async function generateAiReply(userId, prompt, options = {}) {
     }
     return res.text;
 }
-async function testAiTier(tier) {
+async function testModelEntry(tier, entry) {
     const start = Date.now();
-    const spec = resolveTierSpec(tier);
+    const cfg = getStorage().ai;
+    const fallbackKey = entry.apiKey?.trim() ||
+        (tier === "fast" ? cfg.fastApiKey || cfg.apiKey : cfg.deepApiKey || cfg.fastApiKey || cfg.apiKey) ||
+        "";
+    const spec = buildModelSpec(tier, entry.provider, entry.modelId, fallbackKey, entry.baseUrl || "");
     if (!spec) {
+        throw new Error(`Invalid ${tier} model entry.`);
+    }
+    const reply = await callSpec(spec, "Reply briefly with 'OK' and your model name.", [], "Say OK to confirm connection.", [], false);
+    const ms = Date.now() - start;
+    return `${spec.provider}:${spec.modelId} (${ms}ms): ${(reply || "OK").slice(0, 120)}`;
+}
+async function testAiTier(tier) {
+    const specs = resolveTierSpecs(tier, false);
+    if (specs.length === 0) {
         throw new Error(tier === "deep"
-            ? "Deep Model ID is empty. Pick a Deep provider or enter a Deep Model ID first."
+            ? "Deep Model ID is empty. Pick a Deep provider, discover models, or add one to the Deep pool."
             : "Fast Model ID is empty. Pick a Fast provider or enter a Fast Model ID.");
     }
+    const start = Date.now();
+    const spec = specs[0];
     const reply = await callSpec(spec, "Reply briefly with 'OK' and your model name.", [], "Say OK to confirm connection.", [], false);
     const ms = Date.now() - start;
     return `${spec.provider}:${spec.modelId} (${ms}ms): ${(reply || "OK").slice(0, 120)}`;
@@ -3257,6 +3403,140 @@ function parseCsvList(raw) {
         .map((x) => x.trim())
         .filter(Boolean);
 }
+function ModelDiscoveryPanel({ tier, provider, baseUrl, apiKey, activeModel, onSelectActive, onAddToPool, }) {
+    const [loading, setLoading] = common.React.useState(false);
+    const [models, setModels] = common.React.useState([]);
+    const [filter, setFilter] = common.React.useState("");
+    const [errMsg, setErrMsg] = common.React.useState("");
+    const filtered = models.filter((m) => !filter.trim() || m.toLowerCase().includes(filter.trim().toLowerCase()));
+    return (common.React.createElement(View, { style: {
+            backgroundColor: COLORS.inputBg,
+            borderRadius: 12,
+            borderWidth: 1,
+            borderColor: COLORS.cardBorder,
+            padding: 10,
+            marginTop: 8,
+            marginBottom: 8,
+        } },
+        common.React.createElement(View, { style: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6 } },
+            common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "700" } },
+                "Model Discovery (",
+                tier === "fast" ? "Fast" : "Deep",
+                ")"),
+            models.length > 0 && (common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 11 } },
+                models.length,
+                " found"))),
+        common.React.createElement(ActionButton, { title: loading ? "Fetching Models..." : "Fetch / Discover Models", color: "#0EA5E9", onPress: () => {
+                if (loading)
+                    return;
+                setLoading(true);
+                setErrMsg("");
+                discoverModels(provider, baseUrl, apiKey)
+                    .then((list) => {
+                    setModels(list);
+                    toasts.showToast(`Found ${list.length} model(s)`);
+                })
+                    .catch((e) => {
+                    const msg = String(e?.message || e);
+                    setErrMsg(msg);
+                    toasts.showToast(msg.slice(0, 80));
+                })
+                    .finally(() => setLoading(false));
+            } }),
+        errMsg ? (common.React.createElement(Text, { style: { color: "#F87171", fontSize: 11, marginTop: 6 } }, errMsg)) : null,
+        models.length > 0 && (common.React.createElement(View, { style: { marginTop: 8 } },
+            common.React.createElement(FieldInput, { label: "Filter Discovered Models", value: filter, placeholder: "Search e.g. flash, gpt, claude, llama...", onChange: setFilter }),
+            common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 11, marginBottom: 6 } },
+                "Tap model to set active \u2022 Tap + to add to ",
+                tier,
+                " pool:"),
+            common.React.createElement(View, { style: { gap: 6 } },
+                filtered.slice(0, 30).map((m) => {
+                    const isActive = activeModel === m;
+                    return (common.React.createElement(View, { key: m, style: {
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 6,
+                        } },
+                        common.React.createElement(TouchableOpacity, { onPress: () => {
+                                onSelectActive(m);
+                                toasts.showToast(`Selected ${m}`);
+                            }, style: {
+                                flex: 1,
+                                paddingHorizontal: 10,
+                                paddingVertical: 7,
+                                borderRadius: 8,
+                                backgroundColor: isActive ? COLORS.accentSoft : COLORS.cardBg,
+                                borderWidth: 1,
+                                borderColor: isActive ? COLORS.accent : COLORS.cardBorder,
+                            } },
+                            common.React.createElement(Text, { numberOfLines: 1, style: { color: isActive ? "#FFFFFF" : COLORS.text, fontSize: 12, fontWeight: "600" } }, m)),
+                        common.React.createElement(TouchableOpacity, { onPress: () => {
+                                onAddToPool(m);
+                                toasts.showToast(`Added ${m} to ${tier} pool`);
+                            }, style: {
+                                paddingHorizontal: 10,
+                                paddingVertical: 7,
+                                borderRadius: 8,
+                                backgroundColor: "rgba(35,165,90,0.22)",
+                                borderWidth: 1,
+                                borderColor: COLORS.green,
+                            } },
+                            common.React.createElement(Text, { style: { color: "#57F287", fontSize: 12, fontWeight: "700" } }, "+ Pool"))));
+                }),
+                filtered.length > 30 && (common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 11 } },
+                    "Showing 30 of ",
+                    filtered.length,
+                    " matches \u2014 narrow filter above to see more.")))))));
+}
+function ConnectedModelsPanel({ tier, models, onAddCurrent, onToggle, onRemove, onTest, }) {
+    return (common.React.createElement(View, { style: { marginTop: 10 } },
+        common.React.createElement(ActionButton, { title: `+ Connect Current Model to ${tier === "fast" ? "Fast" : "Deep"} Pool (${models.length})`, color: "#23A55A", onPress: onAddCurrent }),
+        models.length > 0 && (common.React.createElement(View, { style: { marginTop: 8, gap: 8 } },
+            common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "600" } },
+                "Connected ",
+                tier === "fast" ? "Fast" : "Deep",
+                " Models (",
+                models.filter((m) => m.enabled).length,
+                " active):"),
+            models.map((item) => (common.React.createElement(View, { key: item.id, style: {
+                    backgroundColor: COLORS.inputBg,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: item.enabled ? "rgba(35,165,90,0.45)" : COLORS.cardBorder,
+                    padding: 10,
+                } },
+                common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "700" } },
+                    item.provider,
+                    ":",
+                    item.modelId),
+                common.React.createElement(Text, { numberOfLines: 1, style: { color: COLORS.muted, fontSize: 11, marginTop: 2 } },
+                    item.baseUrl || "Default Base URL",
+                    " \u2022 ",
+                    item.apiKey ? "Custom Key" : "Inherited/No Key"),
+                common.React.createElement(View, { style: { flexDirection: "row", gap: 6, marginTop: 8 } },
+                    common.React.createElement(TouchableOpacity, { onPress: () => onToggle(item.id), style: {
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 8,
+                            backgroundColor: item.enabled ? "rgba(35,165,90,0.22)" : "rgba(255,255,255,0.08)",
+                        } },
+                        common.React.createElement(Text, { style: { color: item.enabled ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "700" } }, item.enabled ? "ON" : "OFF")),
+                    common.React.createElement(TouchableOpacity, { onPress: () => onTest(item), style: {
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 8,
+                            backgroundColor: COLORS.accentSoft,
+                        } },
+                        common.React.createElement(Text, { style: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" } }, "Test")),
+                    common.React.createElement(TouchableOpacity, { onPress: () => onRemove(item.id), style: {
+                            paddingHorizontal: 10,
+                            paddingVertical: 5,
+                            borderRadius: 8,
+                            backgroundColor: "rgba(218,55,60,0.22)",
+                        } },
+                        common.React.createElement(Text, { style: { color: "#F87171", fontSize: 11, fontWeight: "700" } }, "Remove"))))))))));
+}
 function Settings() {
     const s = storage.useProxy(getStorage());
     const [tab, setTab] = common.React.useState("general");
@@ -3604,6 +3884,56 @@ function Settings() {
                 common.React.createElement(FieldInput, { label: "Fast Base URL (Optional Override)", value: s.ai.fastBaseUrl, placeholder: "e.g. https://api.openai.com/v1 or http://127.0.0.1:11434/v1", onChange: (v) => {
                         s.ai.fastBaseUrl = v;
                     } }),
+                common.React.createElement(ModelDiscoveryPanel, { tier: "fast", provider: s.ai.fastProvider, baseUrl: s.ai.fastBaseUrl, apiKey: s.ai.fastApiKey, activeModel: s.ai.fastModel, onSelectActive: (modelId) => {
+                        s.ai.fastModel = modelId;
+                        forceUpdate();
+                    }, onAddToPool: (modelId) => {
+                        s.ai.fastModels.push({
+                            id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                            provider: s.ai.fastProvider,
+                            modelId,
+                            apiKey: s.ai.fastApiKey,
+                            baseUrl: s.ai.fastBaseUrl,
+                            enabled: true,
+                        });
+                        forceUpdate();
+                    } }),
+                common.React.createElement(ConnectedModelsPanel, { tier: "fast", models: s.ai.fastModels, onAddCurrent: () => {
+                        if (!s.ai.fastModel?.trim()) {
+                            toasts.showToast("Enter a Fast Model ID first");
+                            return;
+                        }
+                        s.ai.fastModels.push({
+                            id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                            provider: s.ai.fastProvider,
+                            modelId: s.ai.fastModel.trim(),
+                            apiKey: s.ai.fastApiKey,
+                            baseUrl: s.ai.fastBaseUrl,
+                            enabled: true,
+                        });
+                        forceUpdate();
+                        toasts.showToast(`Added ${s.ai.fastModel.trim()} to Fast pool`);
+                    }, onToggle: (id) => {
+                        const target = s.ai.fastModels.find((m) => m.id === id);
+                        if (target)
+                            target.enabled = !target.enabled;
+                        forceUpdate();
+                    }, onRemove: (id) => {
+                        s.ai.fastModels = s.ai.fastModels.filter((m) => m.id !== id);
+                        forceUpdate();
+                    }, onTest: (entry) => {
+                        setAiTestOut(`Testing ${entry.provider}:${entry.modelId}...`);
+                        testModelEntry("fast", entry)
+                            .then((res) => {
+                            setAiTestOut(res);
+                            toasts.showToast("Model OK");
+                        })
+                            .catch((e) => {
+                            const msg = `Error: ${e?.message || e}`;
+                            setAiTestOut(msg);
+                            toasts.showToast(msg);
+                        });
+                    } }),
                 common.React.createElement(ActionButton, { title: "Test Fast Model", color: "#A855F7", onPress: () => {
                         setAiTestOut("Testing Fast model...");
                         testAiTier("fast")
@@ -3637,6 +3967,13 @@ function Settings() {
                         forceUpdate();
                     } }),
                 common.React.createElement(View, { style: { marginTop: 10 } },
+                    common.React.createElement(ChipRow, { label: "Multi-Model Strategy (when >1 Fast or Deep model connected)", options: [
+                            { value: "fallback", label: "Fallback Chain" },
+                            { value: "round_robin", label: "Round-Robin" },
+                        ], selected: s.ai.multiModelStrategy || "fallback", onSelect: (val) => {
+                            s.ai.multiModelStrategy = val;
+                            forceUpdate();
+                        } }),
                     common.React.createElement(ChipRow, { label: "Deep Provider", options: AI_PROVIDERS.map((p) => ({ value: p.id, label: p.label })), selected: s.ai.deepProvider, onSelect: (val) => {
                             const meta = AI_PROVIDERS.find((p) => p.id === val);
                             s.ai.deepProvider = val;
@@ -3656,6 +3993,56 @@ function Settings() {
                         } }),
                     common.React.createElement(FieldInput, { label: "Deep Base URL (Optional Override)", value: s.ai.deepBaseUrl, placeholder: "Custom Deep endpoint URL", onChange: (v) => {
                             s.ai.deepBaseUrl = v;
+                        } }),
+                    common.React.createElement(ModelDiscoveryPanel, { tier: "deep", provider: s.ai.deepProvider, baseUrl: s.ai.deepBaseUrl, apiKey: s.ai.deepApiKey || s.ai.fastApiKey, activeModel: s.ai.deepModel, onSelectActive: (modelId) => {
+                            s.ai.deepModel = modelId;
+                            forceUpdate();
+                        }, onAddToPool: (modelId) => {
+                            s.ai.deepModels.push({
+                                id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                provider: s.ai.deepProvider,
+                                modelId,
+                                apiKey: s.ai.deepApiKey,
+                                baseUrl: s.ai.deepBaseUrl,
+                                enabled: true,
+                            });
+                            forceUpdate();
+                        } }),
+                    common.React.createElement(ConnectedModelsPanel, { tier: "deep", models: s.ai.deepModels, onAddCurrent: () => {
+                            if (!s.ai.deepModel?.trim()) {
+                                toasts.showToast("Enter a Deep Model ID first");
+                                return;
+                            }
+                            s.ai.deepModels.push({
+                                id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                provider: s.ai.deepProvider,
+                                modelId: s.ai.deepModel.trim(),
+                                apiKey: s.ai.deepApiKey,
+                                baseUrl: s.ai.deepBaseUrl,
+                                enabled: true,
+                            });
+                            forceUpdate();
+                            toasts.showToast(`Added ${s.ai.deepModel.trim()} to Deep pool`);
+                        }, onToggle: (id) => {
+                            const target = s.ai.deepModels.find((m) => m.id === id);
+                            if (target)
+                                target.enabled = !target.enabled;
+                            forceUpdate();
+                        }, onRemove: (id) => {
+                            s.ai.deepModels = s.ai.deepModels.filter((m) => m.id !== id);
+                            forceUpdate();
+                        }, onTest: (entry) => {
+                            setAiTestOut(`Testing ${entry.provider}:${entry.modelId}...`);
+                            testModelEntry("deep", entry)
+                                .then((res) => {
+                                setAiTestOut(res);
+                                toasts.showToast("Model OK");
+                            })
+                                .catch((e) => {
+                                const msg = `Error: ${e?.message || e}`;
+                                setAiTestOut(msg);
+                                toasts.showToast(msg);
+                            });
                         } }),
                     common.React.createElement(ActionButton, { title: "Disable Deep Model", color: "#4E5058", onPress: () => {
                             s.ai.deepModel = "";

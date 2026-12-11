@@ -2,7 +2,7 @@ import { React, ReactNative } from "@vendetta/metro/common";
 import { useProxy } from "@vendetta/storage";
 import { Codeblock } from "@vendetta/ui/components";
 import { showToast } from "@vendetta/ui/toasts";
-import { getStorage } from "../lib/storage";
+import { AiModelEndpoint, AiProviderId, getStorage } from "../lib/storage";
 import {
     ACTIVITY_TYPES,
     applyRpc,
@@ -16,7 +16,7 @@ import {
 import { questRunner } from "../modules/quests";
 import { serverCloner } from "../modules/cloner";
 import { syncSchedulers } from "../modules/automation";
-import { AI_PROVIDERS, testAiTier } from "../modules/ai";
+import { AI_PROVIDERS, discoverModels, testAiTier, testModelEntry } from "../modules/ai";
 
 const { ScrollView, View, Text, TouchableOpacity, TextInput, Image, Animated } = ReactNative;
 
@@ -361,6 +361,243 @@ function parseCsvList(raw: string): string[] {
         .split(",")
         .map((x) => x.trim())
         .filter(Boolean);
+}
+
+function ModelDiscoveryPanel({
+    tier,
+    provider,
+    baseUrl,
+    apiKey,
+    activeModel,
+    onSelectActive,
+    onAddToPool,
+}: {
+    tier: "fast" | "deep";
+    provider: AiProviderId;
+    baseUrl: string;
+    apiKey: string;
+    activeModel: string;
+    onSelectActive: (modelId: string) => void;
+    onAddToPool: (modelId: string) => void;
+}) {
+    const [loading, setLoading] = React.useState(false);
+    const [models, setModels] = React.useState<string[]>([]);
+    const [filter, setFilter] = React.useState("");
+    const [errMsg, setErrMsg] = React.useState("");
+
+    const filtered = models.filter(
+        (m) => !filter.trim() || m.toLowerCase().includes(filter.trim().toLowerCase())
+    );
+
+    return (
+        <View
+            style={{
+                backgroundColor: COLORS.inputBg,
+                borderRadius: 12,
+                borderWidth: 1,
+                borderColor: COLORS.cardBorder,
+                padding: 10,
+                marginTop: 8,
+                marginBottom: 8,
+            }}
+        >
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+                <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "700" }}>
+                    Model Discovery ({tier === "fast" ? "Fast" : "Deep"})
+                </Text>
+                {models.length > 0 && (
+                    <Text style={{ color: COLORS.muted, fontSize: 11 }}>{models.length} found</Text>
+                )}
+            </View>
+
+            <ActionButton
+                title={loading ? "Fetching Models..." : "Fetch / Discover Models"}
+                color="#0EA5E9"
+                onPress={() => {
+                    if (loading) return;
+                    setLoading(true);
+                    setErrMsg("");
+                    discoverModels(provider, baseUrl, apiKey)
+                        .then((list) => {
+                            setModels(list);
+                            showToast(`Found ${list.length} model(s)`);
+                        })
+                        .catch((e) => {
+                            const msg = String(e?.message || e);
+                            setErrMsg(msg);
+                            showToast(msg.slice(0, 80));
+                        })
+                        .finally(() => setLoading(false));
+                }}
+            />
+
+            {errMsg ? (
+                <Text style={{ color: "#F87171", fontSize: 11, marginTop: 6 }}>{errMsg}</Text>
+            ) : null}
+
+            {models.length > 0 && (
+                <View style={{ marginTop: 8 }}>
+                    <FieldInput
+                        label="Filter Discovered Models"
+                        value={filter}
+                        placeholder="Search e.g. flash, gpt, claude, llama..."
+                        onChange={setFilter}
+                    />
+                    <Text style={{ color: COLORS.muted, fontSize: 11, marginBottom: 6 }}>
+                        Tap model to set active • Tap + to add to {tier} pool:
+                    </Text>
+                    <View style={{ gap: 6 }}>
+                        {filtered.slice(0, 30).map((m) => {
+                            const isActive = activeModel === m;
+                            return (
+                                <View
+                                    key={m}
+                                    style={{
+                                        flexDirection: "row",
+                                        alignItems: "center",
+                                        gap: 6,
+                                    }}
+                                >
+                                    <TouchableOpacity
+                                        onPress={() => {
+                                            onSelectActive(m);
+                                            showToast(`Selected ${m}`);
+                                        }}
+                                        style={{
+                                            flex: 1,
+                                            paddingHorizontal: 10,
+                                            paddingVertical: 7,
+                                            borderRadius: 8,
+                                            backgroundColor: isActive ? COLORS.accentSoft : COLORS.cardBg,
+                                            borderWidth: 1,
+                                            borderColor: isActive ? COLORS.accent : COLORS.cardBorder,
+                                        }}
+                                    >
+                                        <Text
+                                            numberOfLines={1}
+                                            style={{ color: isActive ? "#FFFFFF" : COLORS.text, fontSize: 12, fontWeight: "600" }}
+                                        >
+                                            {m}
+                                        </Text>
+                                    </TouchableOpacity>
+                                    <TouchableOpacity
+                                        onPress={() => {
+                                            onAddToPool(m);
+                                            showToast(`Added ${m} to ${tier} pool`);
+                                        }}
+                                        style={{
+                                            paddingHorizontal: 10,
+                                            paddingVertical: 7,
+                                            borderRadius: 8,
+                                            backgroundColor: "rgba(35,165,90,0.22)",
+                                            borderWidth: 1,
+                                            borderColor: COLORS.green,
+                                        }}
+                                    >
+                                        <Text style={{ color: "#57F287", fontSize: 12, fontWeight: "700" }}>+ Pool</Text>
+                                    </TouchableOpacity>
+                                </View>
+                            );
+                        })}
+                        {filtered.length > 30 && (
+                            <Text style={{ color: COLORS.muted, fontSize: 11 }}>
+                                Showing 30 of {filtered.length} matches — narrow filter above to see more.
+                            </Text>
+                        )}
+                    </View>
+                </View>
+            )}
+        </View>
+    );
+}
+
+function ConnectedModelsPanel({
+    tier,
+    models,
+    onAddCurrent,
+    onToggle,
+    onRemove,
+    onTest,
+}: {
+    tier: "fast" | "deep";
+    models: AiModelEndpoint[];
+    onAddCurrent: () => void;
+    onToggle: (id: string) => void;
+    onRemove: (id: string) => void;
+    onTest: (entry: AiModelEndpoint) => void;
+}) {
+    return (
+        <View style={{ marginTop: 10 }}>
+            <ActionButton
+                title={`+ Connect Current Model to ${tier === "fast" ? "Fast" : "Deep"} Pool (${models.length})`}
+                color="#23A55A"
+                onPress={onAddCurrent}
+            />
+            {models.length > 0 && (
+                <View style={{ marginTop: 8, gap: 8 }}>
+                    <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "600" }}>
+                        Connected {tier === "fast" ? "Fast" : "Deep"} Models ({models.filter((m) => m.enabled).length} active):
+                    </Text>
+                    {models.map((item) => (
+                        <View
+                            key={item.id}
+                            style={{
+                                backgroundColor: COLORS.inputBg,
+                                borderRadius: 10,
+                                borderWidth: 1,
+                                borderColor: item.enabled ? "rgba(35,165,90,0.45)" : COLORS.cardBorder,
+                                padding: 10,
+                            }}
+                        >
+                            <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "700" }}>
+                                {item.provider}:{item.modelId}
+                            </Text>
+                            <Text numberOfLines={1} style={{ color: COLORS.muted, fontSize: 11, marginTop: 2 }}>
+                                {item.baseUrl || "Default Base URL"} • {item.apiKey ? "Custom Key" : "Inherited/No Key"}
+                            </Text>
+                            <View style={{ flexDirection: "row", gap: 6, marginTop: 8 }}>
+                                <TouchableOpacity
+                                    onPress={() => onToggle(item.id)}
+                                    style={{
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 5,
+                                        borderRadius: 8,
+                                        backgroundColor: item.enabled ? "rgba(35,165,90,0.22)" : "rgba(255,255,255,0.08)",
+                                    }}
+                                >
+                                    <Text style={{ color: item.enabled ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "700" }}>
+                                        {item.enabled ? "ON" : "OFF"}
+                                    </Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                    onPress={() => onTest(item)}
+                                    style={{
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 5,
+                                        borderRadius: 8,
+                                        backgroundColor: COLORS.accentSoft,
+                                    }}
+                                >
+                                    <Text style={{ color: "#FFFFFF", fontSize: 11, fontWeight: "700" }}>Test</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                    onPress={() => onRemove(item.id)}
+                                    style={{
+                                        paddingHorizontal: 10,
+                                        paddingVertical: 5,
+                                        borderRadius: 8,
+                                        backgroundColor: "rgba(218,55,60,0.22)",
+                                    }}
+                                >
+                                    <Text style={{ color: "#F87171", fontSize: 11, fontWeight: "700" }}>Remove</Text>
+                                </TouchableOpacity>
+                            </View>
+                        </View>
+                    ))}
+                </View>
+            )}
+        </View>
+    );
 }
 
 export default function Settings() {
@@ -1052,6 +1289,70 @@ export default function Settings() {
                                 s.ai.fastBaseUrl = v;
                             }}
                         />
+                        <ModelDiscoveryPanel
+                            tier="fast"
+                            provider={s.ai.fastProvider}
+                            baseUrl={s.ai.fastBaseUrl}
+                            apiKey={s.ai.fastApiKey}
+                            activeModel={s.ai.fastModel}
+                            onSelectActive={(modelId) => {
+                                s.ai.fastModel = modelId;
+                                forceUpdate();
+                            }}
+                            onAddToPool={(modelId) => {
+                                s.ai.fastModels.push({
+                                    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                    provider: s.ai.fastProvider,
+                                    modelId,
+                                    apiKey: s.ai.fastApiKey,
+                                    baseUrl: s.ai.fastBaseUrl,
+                                    enabled: true,
+                                });
+                                forceUpdate();
+                            }}
+                        />
+                        <ConnectedModelsPanel
+                            tier="fast"
+                            models={s.ai.fastModels}
+                            onAddCurrent={() => {
+                                if (!s.ai.fastModel?.trim()) {
+                                    showToast("Enter a Fast Model ID first");
+                                    return;
+                                }
+                                s.ai.fastModels.push({
+                                    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                    provider: s.ai.fastProvider,
+                                    modelId: s.ai.fastModel.trim(),
+                                    apiKey: s.ai.fastApiKey,
+                                    baseUrl: s.ai.fastBaseUrl,
+                                    enabled: true,
+                                });
+                                forceUpdate();
+                                showToast(`Added ${s.ai.fastModel.trim()} to Fast pool`);
+                            }}
+                            onToggle={(id) => {
+                                const target = s.ai.fastModels.find((m) => m.id === id);
+                                if (target) target.enabled = !target.enabled;
+                                forceUpdate();
+                            }}
+                            onRemove={(id) => {
+                                s.ai.fastModels = s.ai.fastModels.filter((m) => m.id !== id);
+                                forceUpdate();
+                            }}
+                            onTest={(entry) => {
+                                setAiTestOut(`Testing ${entry.provider}:${entry.modelId}...`);
+                                testModelEntry("fast", entry)
+                                    .then((res) => {
+                                        setAiTestOut(res);
+                                        showToast("Model OK");
+                                    })
+                                    .catch((e) => {
+                                        const msg = `Error: ${e?.message || e}`;
+                                        setAiTestOut(msg);
+                                        showToast(msg);
+                                    });
+                            }}
+                        />
                         <ActionButton
                             title="Test Fast Model"
                             color="#A855F7"
@@ -1122,6 +1423,18 @@ export default function Settings() {
                         />
                         <View style={{ marginTop: 10 }}>
                             <ChipRow
+                                label="Multi-Model Strategy (when >1 Fast or Deep model connected)"
+                                options={[
+                                    { value: "fallback", label: "Fallback Chain" },
+                                    { value: "round_robin", label: "Round-Robin" },
+                                ]}
+                                selected={s.ai.multiModelStrategy || "fallback"}
+                                onSelect={(val) => {
+                                    s.ai.multiModelStrategy = val;
+                                    forceUpdate();
+                                }}
+                            />
+                            <ChipRow
                                 label="Deep Provider"
                                 options={AI_PROVIDERS.map((p) => ({ value: p.id, label: p.label }))}
                                 selected={s.ai.deepProvider}
@@ -1159,6 +1472,70 @@ export default function Settings() {
                                 placeholder="Custom Deep endpoint URL"
                                 onChange={(v) => {
                                     s.ai.deepBaseUrl = v;
+                                }}
+                            />
+                            <ModelDiscoveryPanel
+                                tier="deep"
+                                provider={s.ai.deepProvider}
+                                baseUrl={s.ai.deepBaseUrl}
+                                apiKey={s.ai.deepApiKey || s.ai.fastApiKey}
+                                activeModel={s.ai.deepModel}
+                                onSelectActive={(modelId) => {
+                                    s.ai.deepModel = modelId;
+                                    forceUpdate();
+                                }}
+                                onAddToPool={(modelId) => {
+                                    s.ai.deepModels.push({
+                                        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                        provider: s.ai.deepProvider,
+                                        modelId,
+                                        apiKey: s.ai.deepApiKey,
+                                        baseUrl: s.ai.deepBaseUrl,
+                                        enabled: true,
+                                    });
+                                    forceUpdate();
+                                }}
+                            />
+                            <ConnectedModelsPanel
+                                tier="deep"
+                                models={s.ai.deepModels}
+                                onAddCurrent={() => {
+                                    if (!s.ai.deepModel?.trim()) {
+                                        showToast("Enter a Deep Model ID first");
+                                        return;
+                                    }
+                                    s.ai.deepModels.push({
+                                        id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                                        provider: s.ai.deepProvider,
+                                        modelId: s.ai.deepModel.trim(),
+                                        apiKey: s.ai.deepApiKey,
+                                        baseUrl: s.ai.deepBaseUrl,
+                                        enabled: true,
+                                    });
+                                    forceUpdate();
+                                    showToast(`Added ${s.ai.deepModel.trim()} to Deep pool`);
+                                }}
+                                onToggle={(id) => {
+                                    const target = s.ai.deepModels.find((m) => m.id === id);
+                                    if (target) target.enabled = !target.enabled;
+                                    forceUpdate();
+                                }}
+                                onRemove={(id) => {
+                                    s.ai.deepModels = s.ai.deepModels.filter((m) => m.id !== id);
+                                    forceUpdate();
+                                }}
+                                onTest={(entry) => {
+                                    setAiTestOut(`Testing ${entry.provider}:${entry.modelId}...`);
+                                    testModelEntry("deep", entry)
+                                        .then((res) => {
+                                            setAiTestOut(res);
+                                            showToast("Model OK");
+                                        })
+                                        .catch((e) => {
+                                            const msg = `Error: ${e?.message || e}`;
+                                            setAiTestOut(msg);
+                                            showToast(msg);
+                                        });
                                 }}
                             />
                             <ActionButton

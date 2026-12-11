@@ -52,7 +52,7 @@ https://raw.githubusercontent.com/ChroloxPC/Chrolo-Revenge-Plugin/main/dist/chro
       <h3>🧠 AI Studio (Multi-Provider)</h3>
       <ul>
         <li><strong>12 AI Providers</strong>: OpenCode, OpenAI, Google Gemini, Anthropic, Groq, OpenRouter, DeepSeek, xAI, Mistral, Nvidia NIM, Ollama, or any Custom Base URL</li>
-        <li><strong>Dual-Model Routing</strong>: Separate <em>Fast</em> &amp; <em>Deep</em> models with complexity auto-routing, <code>!!</code> force-deep prefix, and automatic error fallback</li>
+        <li><strong>Multi-Model Pools &amp; Discovery</strong>: Connect multiple <em>Fast</em> and <em>Deep</em> models with one-tap <strong>Fetch / Discover Models</strong> from any API Key &amp; Base URL, plus Fallback Chain or Round-Robin balancing</li>
         <li><strong>Agent Tools</strong>: Free DuckDuckGo search, Brave Search API, Gemini Google Search grounding, and Website URL reader</li>
         <li><strong>Rich Context</strong>: Image attachment vision, reply-quote context, contextual system prompts, message batching, and per-user history</li>
         <li><strong>Image Gen</strong>: Nvidia Stable Diffusion 3 Medium via <code>/chrolo-img</code></li>

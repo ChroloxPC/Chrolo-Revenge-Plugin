@@ -55,6 +55,17 @@ export type AiDmMode = "off" | "all" | "selected";
 export type AiGroupMode = "off" | "mention" | "all";
 export type AiServerMode = "off" | "mention" | "selected" | "all";
 
+export interface AiModelEndpoint {
+    id: string;
+    provider: AiProviderId;
+    modelId: string;
+    apiKey: string;
+    baseUrl: string;
+    enabled: boolean;
+}
+
+export type AiMultiStrategy = "fallback" | "round_robin";
+
 export interface ChroloAiConfig {
     global: boolean;
     dmMode: AiDmMode;
@@ -85,6 +96,9 @@ export interface ChroloAiConfig {
     deepModel: string;
     deepApiKey: string;
     deepBaseUrl: string;
+    fastModels: AiModelEndpoint[];
+    deepModels: AiModelEndpoint[];
+    multiModelStrategy: AiMultiStrategy;
     autoRoute: boolean;
     fallbackOnError: boolean;
     fallbackToFree: boolean;
@@ -200,6 +214,9 @@ const DEFAULT_AI: ChroloAiConfig = {
     deepModel: "",
     deepApiKey: "",
     deepBaseUrl: "",
+    fastModels: [] as AiModelEndpoint[],
+    deepModels: [] as AiModelEndpoint[],
+    multiModelStrategy: "fallback",
     autoRoute: true,
     fallbackOnError: true,
     fallbackToFree: true,
@@ -249,6 +266,8 @@ export function initStorage(): ChroloStorage {
         ...(storage.ai || {}),
         ...(needsScopeMigration ? { global: false } : {}),
     };
+    if (!Array.isArray(storage.ai.fastModels)) storage.ai.fastModels = [];
+    if (!Array.isArray(storage.ai.deepModels)) storage.ai.deepModels = [];
 
     storage.rpc = {
         enabled: false,

@@ -1,6 +1,6 @@
 import { logger } from "@vendetta";
 import { showToast } from "@vendetta/ui/toasts";
-import { AiProviderId, getStorage } from "../lib/storage";
+import { AiModelEndpoint, AiProviderId, getStorage } from "../lib/storage";
 import { getCurrentUserId, getGuildStore, getRestAPI, sendChannelMessage, sendTyping } from "../lib/discord";
 
 const IGNORED_TYPES = new Set([1, 2, 3, 4, 5, 6]);
@@ -56,30 +56,32 @@ function getProviderMeta(id: AiProviderId) {
     return AI_PROVIDERS.find((p) => p.id === id) || AI_PROVIDERS[0];
 }
 
-function resolveTierSpec(tier: "fast" | "deep"): ResolvedModelSpec | null {
+function buildModelSpec(
+    tier: "fast" | "deep",
+    rawProvider: AiProviderId,
+    rawModel: string,
+    rawKey: string,
+    rawBase: string
+): ResolvedModelSpec | null {
     const cfg = getStorage().ai;
-    const rawProvider = tier === "fast" ? cfg.fastProvider : cfg.deepProvider;
-    const rawModel = (tier === "fast" ? cfg.fastModel || cfg.model : cfg.deepModel)?.trim() || "";
-    const rawKey = (tier === "fast" ? cfg.fastApiKey || cfg.apiKey : cfg.deepApiKey || cfg.fastApiKey || cfg.apiKey)?.trim() || "";
-    const rawBase = (tier === "fast" ? cfg.fastBaseUrl || "" : cfg.deepBaseUrl || "").trim();
-
-    if (!rawModel && tier === "deep") return null;
+    const trimmedModel = rawModel.trim();
+    if (!trimmedModel && tier === "deep") return null;
 
     // Support "provider:model_id" prefix (e.g. "google:gemini-2.5-flash")
     let provider: AiProviderId = rawProvider || "opencode";
-    let modelId = rawModel;
-    const colonIdx = rawModel.indexOf(":");
+    let modelId = trimmedModel;
+    const colonIdx = trimmedModel.indexOf(":");
     if (colonIdx > 0) {
-        const prefix = rawModel.slice(0, colonIdx).toLowerCase();
+        const prefix = trimmedModel.slice(0, colonIdx).toLowerCase();
         if (PROVIDER_IDS.has(prefix)) {
             provider = prefix as AiProviderId;
-            modelId = rawModel.slice(colonIdx + 1).trim();
+            modelId = trimmedModel.slice(colonIdx + 1).trim();
         }
     }
 
     const meta = getProviderMeta(provider);
-    let baseUrl = rawBase || meta.defaultBaseUrl;
-    if (!rawBase && tier === "fast" && provider === "opencode" && cfg.endpoint) {
+    let baseUrl = rawBase.trim() || meta.defaultBaseUrl;
+    if (!rawBase.trim() && tier === "fast" && provider === "opencode" && cfg.endpoint) {
         baseUrl = cfg.endpoint.replace(/\/chat\/completions\/?$/i, "");
     }
 
@@ -90,9 +92,158 @@ function resolveTierSpec(tier: "fast" | "deep"): ResolvedModelSpec | null {
         tier,
         provider,
         modelId,
-        apiKey: rawKey,
+        apiKey: rawKey.trim(),
         baseUrl: baseUrl.replace(/\/+$/, ""),
     };
+}
+
+const rrIndex: Record<"fast" | "deep", number> = { fast: 0, deep: 0 };
+
+function resolveTierSpecs(tier: "fast" | "deep", rotate = false): ResolvedModelSpec[] {
+    const cfg = getStorage().ai;
+    const specs: ResolvedModelSpec[] = [];
+    const seen = new Set<string>();
+
+    const pushUnique = (spec: ResolvedModelSpec | null) => {
+        if (!spec) return;
+        const key = `${spec.provider}|${spec.modelId}|${spec.baseUrl}|${spec.apiKey}`;
+        if (!seen.has(key)) {
+            seen.add(key);
+            specs.push(spec);
+        }
+    };
+
+    const primary = buildModelSpec(
+        tier,
+        tier === "fast" ? cfg.fastProvider : cfg.deepProvider,
+        tier === "fast" ? cfg.fastModel || cfg.model : cfg.deepModel || "",
+        tier === "fast" ? cfg.fastApiKey || cfg.apiKey : cfg.deepApiKey || cfg.fastApiKey || cfg.apiKey,
+        tier === "fast" ? cfg.fastBaseUrl || "" : cfg.deepBaseUrl || ""
+    );
+    pushUnique(primary);
+
+    const pool = tier === "fast" ? cfg.fastModels : cfg.deepModels;
+    if (Array.isArray(pool)) {
+        for (const item of pool) {
+            if (!item || !item.enabled) continue;
+            const fallbackKey =
+                item.apiKey?.trim() ||
+                (tier === "fast" ? cfg.fastApiKey || cfg.apiKey : cfg.deepApiKey || cfg.fastApiKey || cfg.apiKey) ||
+                "";
+            pushUnique(buildModelSpec(tier, item.provider, item.modelId, fallbackKey, item.baseUrl || ""));
+        }
+    }
+
+    if (rotate && cfg.multiModelStrategy === "round_robin" && specs.length > 1) {
+        const start = rrIndex[tier] % specs.length;
+        rrIndex[tier] = (rrIndex[tier] + 1) % specs.length;
+        return [...specs.slice(start), ...specs.slice(0, start)];
+    }
+
+    return specs;
+}
+
+export async function discoverModels(
+    provider: AiProviderId,
+    rawBaseUrl: string,
+    rawApiKey: string
+): Promise<string[]> {
+    const meta = getProviderMeta(provider);
+    const baseUrl = (rawBaseUrl.trim() || meta.defaultBaseUrl)
+        .replace(/\/chat\/completions\/?$/i, "")
+        .replace(/\/+$/, "");
+    const apiKey = rawApiKey.trim();
+
+    if (!baseUrl) {
+        throw new Error(`Enter a Base URL for ${meta.label} first.`);
+    }
+
+    // 1. Google Gemini native model list
+    if (provider === "google" && baseUrl.includes("generativelanguage.googleapis.com") && !baseUrl.includes("/openai")) {
+        if (!apiKey) throw new Error("Enter your Gemini API Key first to discover models.");
+        const res = await fetchWithTimeout(
+            `${baseUrl}/models?key=${encodeURIComponent(apiKey)}`,
+            { headers: { Accept: "application/json" } },
+            8000
+        );
+        if (!res.ok) {
+            const err = await res.text().catch(() => "");
+            throw new Error(formatApiError("Gemini", res.status, err));
+        }
+        const data = await res.json();
+        const models: any[] = Array.isArray(data?.models) ? data.models : [];
+        return Array.from(
+            new Set(
+                models
+                    .filter((m) => {
+                        const methods: string[] = m?.supportedGenerationMethods || [];
+                        return methods.length === 0 || methods.includes("generateContent");
+                    })
+                    .map((m) => String(m?.name || "").replace(/^models\//i, ""))
+                    .filter(Boolean)
+            )
+        ).sort();
+    }
+
+    // 2. Anthropic native model list
+    if (provider === "anthropic" && baseUrl.includes("api.anthropic.com")) {
+        if (!apiKey) throw new Error("Enter your Anthropic API Key first to discover models.");
+        const res = await fetchWithTimeout(
+            `${baseUrl}/models`,
+            {
+                headers: {
+                    Accept: "application/json",
+                    "x-api-key": apiKey,
+                    "anthropic-version": "2023-06-01",
+                },
+            },
+            8000
+        );
+        if (!res.ok) {
+            const err = await res.text().catch(() => "");
+            throw new Error(formatApiError("Anthropic", res.status, err));
+        }
+        const data = await res.json();
+        const list: any[] = Array.isArray(data?.data) ? data.data : [];
+        return Array.from(new Set(list.map((m) => String(m?.id || "")).filter(Boolean))).sort();
+    }
+
+    // 3. OpenAI-compatible /models (with Ollama /api/tags fallback)
+    const headers: Record<string, string> = { Accept: "application/json" };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    const modelsUrl = baseUrl.endsWith("/models") ? baseUrl : `${baseUrl}/models`;
+    const res = await fetchWithTimeout(modelsUrl, { headers }, 8000);
+
+    if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const arr: any[] = Array.isArray(data?.data)
+            ? data.data
+            : Array.isArray(data?.models)
+              ? data.models
+              : Array.isArray(data)
+                ? data
+                : [];
+        const ids = Array.from(
+            new Set(arr.map((m) => String(m?.id || m?.name || m || "")).filter(Boolean))
+        ).sort();
+        if (ids.length > 0) return ids;
+    }
+
+    // Ollama fallback (/api/tags)
+    if (provider === "ollama" || baseUrl.includes(":11434")) {
+        const root = baseUrl.replace(/\/v1$/i, "");
+        const tagRes = await fetchWithTimeout(`${root}/api/tags`, { headers }, 5000);
+        if (tagRes.ok) {
+            const tagData = await tagRes.json().catch(() => null);
+            const models: any[] = Array.isArray(tagData?.models) ? tagData.models : [];
+            const names = Array.from(new Set(models.map((m) => String(m?.name || "")).filter(Boolean))).sort();
+            if (names.length > 0) return names;
+        }
+    }
+
+    const errText = await res.text().catch(() => "");
+    throw new Error(formatApiError(provider, res.status, errText || "No models returned."));
 }
 
 function classifyComplexity(content: string, historyLen: number): "fast" | "deep" {
@@ -517,23 +668,28 @@ export async function generateAiReplyDetailed(
     const cfg = getStorage().ai;
     const history = cfg.history?.[userId] ?? [];
 
-    const fastSpec = resolveTierSpec("fast");
-    const deepSpec = resolveTierSpec("deep");
-    if (!fastSpec && !deepSpec) {
+    const fastSpecs = resolveTierSpecs("fast", true);
+    const deepSpecs = resolveTierSpecs("deep", true);
+    if (fastSpecs.length === 0 && deepSpecs.length === 0) {
         throw new Error("No AI model configured.");
     }
 
     let chosenTier: "fast" | "deep" = "fast";
     if (options.tierOverride) {
         chosenTier = options.tierOverride;
-    } else if (deepSpec && (options.forceDeep || rawPrompt.trim().startsWith("!!") || (cfg.autoRoute && classifyComplexity(rawPrompt, history.length) === "deep"))) {
+    } else if (
+        deepSpecs.length > 0 &&
+        (options.forceDeep ||
+            rawPrompt.trim().startsWith("!!") ||
+            (cfg.autoRoute && classifyComplexity(rawPrompt, history.length) === "deep"))
+    ) {
         chosenTier = "deep";
     }
-    if (chosenTier === "deep" && !deepSpec) chosenTier = "fast";
-    if (chosenTier === "fast" && !fastSpec) chosenTier = "deep";
+    if (chosenTier === "deep" && deepSpecs.length === 0) chosenTier = "fast";
+    if (chosenTier === "fast" && fastSpecs.length === 0) chosenTier = "deep";
 
-    const primary = (chosenTier === "deep" ? deepSpec : fastSpec)!;
-    const secondary = chosenTier === "deep" ? fastSpec : deepSpec;
+    const primaryQueue = chosenTier === "deep" ? deepSpecs : fastSpecs;
+    const secondaryQueue = chosenTier === "deep" ? fastSpecs : deepSpecs;
 
     const cleanPrompt = rawPrompt.trim().replace(/^!!\s*/, "");
 
@@ -580,51 +736,59 @@ export async function generateAiReplyDetailed(
     const imageUrls = cfg.enableVision ? options.imageUrls || [] : [];
 
     let text = "";
-    let usedSpec = primary;
+    let usedSpec = primaryQueue[0];
     let usedFallback = false;
+    let lastError: any = null;
+    let succeeded = false;
 
-    try {
-        text = await callSpec(primary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
-    } catch (primaryErr: any) {
-        const canTrySecondary =
-            cfg.fallbackOnError &&
-            secondary &&
-            (secondary.provider !== primary.provider || secondary.modelId !== primary.modelId);
+    for (let i = 0; i < primaryQueue.length; i++) {
+        const candidate = primaryQueue[i];
+        try {
+            text = await callSpec(candidate, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
+            usedSpec = candidate;
+            usedFallback = i > 0;
+            succeeded = true;
+            break;
+        } catch (err) {
+            lastError = err;
+        }
+    }
 
-        let fallbackDone = false;
-        if (canTrySecondary && secondary) {
+    if (!succeeded && cfg.fallbackOnError && secondaryQueue.length > 0) {
+        for (const candidate of secondaryQueue) {
             try {
-                text = await callSpec(secondary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
-                usedSpec = secondary;
+                text = await callSpec(candidate, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
+                usedSpec = candidate;
                 usedFallback = true;
-                fallbackDone = true;
-            } catch {
-                // continue to free fallback if enabled
+                succeeded = true;
+                break;
+            } catch (err) {
+                lastError = err;
             }
         }
+    }
 
-        if (!fallbackDone && cfg.fallbackToFree && primary.provider !== "opencode") {
-            const freeSpec: ResolvedModelSpec = {
-                tier: primary.tier,
-                provider: "opencode",
-                modelId: "deepseek-v4-flash-free",
-                apiKey: "",
-                baseUrl: "https://opencode.ai/zen/v1",
-            };
-            try {
-                text = await callSpec(freeSpec, systemPrompt, history, finalUserPrompt, [], false);
-                usedSpec = freeSpec;
-                usedFallback = true;
-                fallbackDone = true;
-                showToast(`Primary AI failed (${String(primaryErr?.message || "").slice(0, 45)}), used free fallback`);
-            } catch {
-                throw primaryErr;
-            }
+    if (!succeeded && cfg.fallbackToFree && primaryQueue[0]?.provider !== "opencode") {
+        const freeSpec: ResolvedModelSpec = {
+            tier: chosenTier,
+            provider: "opencode",
+            modelId: "deepseek-v4-flash-free",
+            apiKey: "",
+            baseUrl: "https://opencode.ai/zen/v1",
+        };
+        try {
+            text = await callSpec(freeSpec, systemPrompt, history, finalUserPrompt, [], false);
+            usedSpec = freeSpec;
+            usedFallback = true;
+            succeeded = true;
+            showToast(`Primary AI failed (${String(lastError?.message || "").slice(0, 45)}), used free fallback`);
+        } catch {
+            throw lastError;
         }
+    }
 
-        if (!fallbackDone) {
-            throw primaryErr;
-        }
+    if (!succeeded) {
+        throw lastError || new Error("All AI models failed.");
     }
 
     if (!text) text = "what you mean?";
@@ -655,16 +819,43 @@ export async function generateAiReply(userId: string, prompt: string, options: A
     return res.text;
 }
 
-export async function testAiTier(tier: "fast" | "deep"): Promise<string> {
+export async function testModelEntry(
+    tier: "fast" | "deep",
+    entry: Pick<AiModelEndpoint, "provider" | "modelId" | "apiKey" | "baseUrl">
+): Promise<string> {
     const start = Date.now();
-    const spec = resolveTierSpec(tier);
+    const cfg = getStorage().ai;
+    const fallbackKey =
+        entry.apiKey?.trim() ||
+        (tier === "fast" ? cfg.fastApiKey || cfg.apiKey : cfg.deepApiKey || cfg.fastApiKey || cfg.apiKey) ||
+        "";
+    const spec = buildModelSpec(tier, entry.provider, entry.modelId, fallbackKey, entry.baseUrl || "");
     if (!spec) {
+        throw new Error(`Invalid ${tier} model entry.`);
+    }
+    const reply = await callSpec(
+        spec,
+        "Reply briefly with 'OK' and your model name.",
+        [],
+        "Say OK to confirm connection.",
+        [],
+        false
+    );
+    const ms = Date.now() - start;
+    return `${spec.provider}:${spec.modelId} (${ms}ms): ${(reply || "OK").slice(0, 120)}`;
+}
+
+export async function testAiTier(tier: "fast" | "deep"): Promise<string> {
+    const specs = resolveTierSpecs(tier, false);
+    if (specs.length === 0) {
         throw new Error(
             tier === "deep"
-                ? "Deep Model ID is empty. Pick a Deep provider or enter a Deep Model ID first."
+                ? "Deep Model ID is empty. Pick a Deep provider, discover models, or add one to the Deep pool."
                 : "Fast Model ID is empty. Pick a Fast provider or enter a Fast Model ID."
         );
     }
+    const start = Date.now();
+    const spec = specs[0];
     const reply = await callSpec(
         spec,
         "Reply briefly with 'OK' and your model name.",
