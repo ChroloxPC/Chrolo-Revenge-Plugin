@@ -68,19 +68,53 @@ export async function sendChannelMessage(
 ): Promise<any> {
     const mu = getMessageUtil();
     const RestAPI = getRestAPI();
+    const nonce = Date.now().toString();
 
-    const payload: Record<string, any> = { content };
     if (replyMessageId) {
-        payload.message_reference = {
-            channel_id: channelId,
-            message_id: replyMessageId,
-        };
+        if (RestAPI?.post) {
+            try {
+                const res = await RestAPI.post({
+                    url: `/channels/${channelId}/messages`,
+                    body: {
+                        content,
+                        nonce,
+                        tts: false,
+                        message_reference: {
+                            channel_id: channelId,
+                            message_id: replyMessageId,
+                            fail_if_not_exists: false,
+                        },
+                    },
+                });
+                return res?.body ?? res;
+            } catch (e) {
+                logger.warn("RestAPI reply send failed, trying messageUtil/plain fallback:", e);
+            }
+        }
+
+        if (mu?.sendMessage) {
+            try {
+                return await mu.sendMessage(
+                    channelId,
+                    { content, tts: false, invalidEmojis: [], validNonShortcutEmojis: [] },
+                    void 0,
+                    {
+                        nonce,
+                        messageReference: {
+                            channel_id: channelId,
+                            message_id: replyMessageId,
+                        },
+                    }
+                );
+            } catch (e) {
+                logger.warn("messageUtil reply send failed, trying plain send:", e);
+            }
+        }
     }
 
-    if (mu?.sendMessage && !replyMessageId) {
+    if (mu?.sendMessage) {
         try {
-            const nonce = Date.now().toString();
-            return await mu.sendMessage(channelId, payload, void 0, { nonce });
+            return await mu.sendMessage(channelId, { content }, void 0, { nonce });
         } catch (e) {
             logger.warn("messageUtil.sendMessage fallback to RestAPI:", e);
         }
@@ -92,7 +126,7 @@ export async function sendChannelMessage(
 
     const res = await RestAPI.post({
         url: `/channels/${channelId}/messages`,
-        body: payload,
+        body: { content, nonce, tts: false },
     });
     return res?.body ?? res;
 }

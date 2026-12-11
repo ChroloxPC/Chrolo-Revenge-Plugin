@@ -39,17 +39,47 @@ function getCurrentUserId() {
 async function sendChannelMessage(channelId, content, replyMessageId) {
     const mu = getMessageUtil();
     const RestAPI = getRestAPI();
-    const payload = { content };
+    const nonce = Date.now().toString();
     if (replyMessageId) {
-        payload.message_reference = {
-            channel_id: channelId,
-            message_id: replyMessageId,
-        };
+        if (RestAPI?.post) {
+            try {
+                const res = await RestAPI.post({
+                    url: `/channels/${channelId}/messages`,
+                    body: {
+                        content,
+                        nonce,
+                        tts: false,
+                        message_reference: {
+                            channel_id: channelId,
+                            message_id: replyMessageId,
+                            fail_if_not_exists: false,
+                        },
+                    },
+                });
+                return res?.body ?? res;
+            }
+            catch (e) {
+                _vendetta.logger.warn("RestAPI reply send failed, trying messageUtil/plain fallback:", e);
+            }
+        }
+        if (mu?.sendMessage) {
+            try {
+                return await mu.sendMessage(channelId, { content, tts: false, invalidEmojis: [], validNonShortcutEmojis: [] }, void 0, {
+                    nonce,
+                    messageReference: {
+                        channel_id: channelId,
+                        message_id: replyMessageId,
+                    },
+                });
+            }
+            catch (e) {
+                _vendetta.logger.warn("messageUtil reply send failed, trying plain send:", e);
+            }
+        }
     }
-    if (mu?.sendMessage && !replyMessageId) {
+    if (mu?.sendMessage) {
         try {
-            const nonce = Date.now().toString();
-            return await mu.sendMessage(channelId, payload, void 0, { nonce });
+            return await mu.sendMessage(channelId, { content }, void 0, { nonce });
         }
         catch (e) {
             _vendetta.logger.warn("messageUtil.sendMessage fallback to RestAPI:", e);
@@ -60,7 +90,7 @@ async function sendChannelMessage(channelId, content, replyMessageId) {
     }
     const res = await RestAPI.post({
         url: `/channels/${channelId}/messages`,
-        body: payload,
+        body: { content, nonce, tts: false },
     });
     return res?.body ?? res;
 }
@@ -637,11 +667,22 @@ function stripHtml(html) {
         .replace(/\s+/g, " ")
         .trim();
 }
+async function fetchWithTimeout(url, init = {}, timeoutMs = 5000) {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+        return await fetch(url, controller ? { ...init, signal: controller.signal } : init);
+    }
+    finally {
+        if (timer)
+            clearTimeout(timer);
+    }
+}
 async function fetchWebsiteSnippets(urls) {
     const parts = [];
     for (const url of urls) {
         try {
-            const res = await fetch(url, { headers: { Accept: "text/html,application/json,text/plain" } });
+            const res = await fetchWithTimeout(url, { headers: { Accept: "text/html,application/json,text/plain" } }, 5000);
             if (!res.ok)
                 continue;
             const raw = await res.text();
@@ -659,7 +700,7 @@ async function fetchWebsiteSnippets(urls) {
 async function searchDuckDuckGo(query) {
     try {
         const cleanQuery = query.replace(/^!!\s*/, "").slice(0, 220);
-        const res = await fetch(`https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&format=json&no_html=1&skip_disambig=1`);
+        const res = await fetchWithTimeout(`https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&format=json&no_html=1&skip_disambig=1`, {}, 5000);
         if (res.ok) {
             const data = await res.json();
             const snippets = [];
@@ -676,7 +717,7 @@ async function searchDuckDuckGo(query) {
             }
         }
         // Fallback to DuckDuckGo HTML lite
-        const htmlRes = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`);
+        const htmlRes = await fetchWithTimeout(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`, {}, 5000);
         if (!htmlRes.ok)
             return "";
         const html = await htmlRes.text();
@@ -695,12 +736,12 @@ async function searchBrave(query, apiKey) {
         return "";
     try {
         const cleanQuery = query.replace(/^!!\s*/, "").slice(0, 220);
-        const res = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(cleanQuery)}&count=5`, {
+        const res = await fetchWithTimeout(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(cleanQuery)}&count=5`, {
             headers: {
                 Accept: "application/json",
                 "X-Subscription-Token": apiKey,
             },
-        });
+        }, 5000);
         if (!res.ok)
             return "";
         const data = await res.json();
@@ -751,10 +792,23 @@ async function invokeGemini(spec, systemPrompt, history, userPrompt, imageUrls, 
     }
     const modelName = spec.modelId.replace(/^models\//i, "");
     const endpoint = `${spec.baseUrl}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(spec.apiKey)}`;
-    const contents = history.map((m) => ({
-        role: m.role === "assistant" ? "model" : "user",
-        parts: [{ text: m.content }],
-    }));
+    const contents = [];
+    for (const m of history) {
+        if (!m?.content)
+            continue;
+        const role = m.role === "assistant" ? "model" : "user";
+        if (contents.length === 0 && role !== "user")
+            continue;
+        if (contents.length > 0 && contents[contents.length - 1].role === role) {
+            contents[contents.length - 1].parts[0].text += `\n${m.content}`;
+        }
+        else {
+            contents.push({ role, parts: [{ text: m.content }] });
+        }
+    }
+    if (contents.length > 0 && contents[contents.length - 1].role === "user") {
+        contents.pop();
+    }
     const userParts = [{ text: userPrompt }];
     for (const url of imageUrls.slice(0, 3)) {
         const b64 = await fetchImageAsBase64(url);
@@ -975,6 +1029,8 @@ async function generateAiReplyDetailed(userId, rawPrompt, options = {}) {
     }
     if (!text)
         text = "what you mean?";
+    if (!cfg.history || typeof cfg.history !== "object")
+        cfg.history = {};
     const limit = Math.max(2, Math.min(30, cfg.maxHistory || 10));
     const nextHistory = [
         ...history,
@@ -1105,8 +1161,9 @@ async function processAiDispatch(message, channel, combinedText, imageUrls) {
             await sendChannelMessage(channelId, chunks[i], i === 0 && !cfg.disablePing ? message.id : undefined);
         }
     }
-    catch {
-        // Ignore AI reply errors silently so chat stays stable
+    catch (err) {
+        _vendetta.logger.error("AI dispatch/send error:", err);
+        toasts.showToast(`AI reply error: ${String(err?.message || err).slice(0, 90)}`);
     }
 }
 async function handleAiMessage(message, channel) {

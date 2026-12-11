@@ -1,3 +1,5 @@
+import { logger } from "@vendetta";
+import { showToast } from "@vendetta/ui/toasts";
 import { AiProviderId, getStorage } from "../lib/storage";
 import { getCurrentUserId, getGuildStore, getRestAPI, sendChannelMessage, sendTyping } from "../lib/discord";
 
@@ -134,11 +136,21 @@ function stripHtml(html: string): string {
         .trim();
 }
 
+async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs = 5000): Promise<Response> {
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+    try {
+        return await fetch(url, controller ? { ...init, signal: controller.signal } : init);
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+}
+
 async function fetchWebsiteSnippets(urls: string[]): Promise<string> {
     const parts: string[] = [];
     for (const url of urls) {
         try {
-            const res = await fetch(url, { headers: { Accept: "text/html,application/json,text/plain" } });
+            const res = await fetchWithTimeout(url, { headers: { Accept: "text/html,application/json,text/plain" } }, 5000);
             if (!res.ok) continue;
             const raw = await res.text();
             const clean = stripHtml(raw).slice(0, 3500);
@@ -155,8 +167,10 @@ async function fetchWebsiteSnippets(urls: string[]): Promise<string> {
 async function searchDuckDuckGo(query: string): Promise<string> {
     try {
         const cleanQuery = query.replace(/^!!\s*/, "").slice(0, 220);
-        const res = await fetch(
-            `https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&format=json&no_html=1&skip_disambig=1`
+        const res = await fetchWithTimeout(
+            `https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&format=json&no_html=1&skip_disambig=1`,
+            {},
+            5000
         );
         if (res.ok) {
             const data = await res.json();
@@ -173,7 +187,11 @@ async function searchDuckDuckGo(query: string): Promise<string> {
         }
 
         // Fallback to DuckDuckGo HTML lite
-        const htmlRes = await fetch(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`);
+        const htmlRes = await fetchWithTimeout(
+            `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`,
+            {},
+            5000
+        );
         if (!htmlRes.ok) return "";
         const html = await htmlRes.text();
         const matches = [...html.matchAll(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi)]
@@ -190,14 +208,15 @@ async function searchBrave(query: string, apiKey: string): Promise<string> {
     if (!apiKey) return "";
     try {
         const cleanQuery = query.replace(/^!!\s*/, "").slice(0, 220);
-        const res = await fetch(
+        const res = await fetchWithTimeout(
             `https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(cleanQuery)}&count=5`,
             {
                 headers: {
                     Accept: "application/json",
                     "X-Subscription-Token": apiKey,
                 },
-            }
+            },
+            5000
         );
         if (!res.ok) return "";
         const data = await res.json();
@@ -251,10 +270,20 @@ async function invokeGemini(
     }
     const modelName = spec.modelId.replace(/^models\//i, "");
     const endpoint = `${spec.baseUrl}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(spec.apiKey)}`;
-    const contents: any[] = history.map((m) => ({
-        role: m.role === "assistant" ? "model" : "user",
-        parts: [{ text: m.content }],
-    }));
+    const contents: any[] = [];
+    for (const m of history) {
+        if (!m?.content) continue;
+        const role = m.role === "assistant" ? "model" : "user";
+        if (contents.length === 0 && role !== "user") continue;
+        if (contents.length > 0 && contents[contents.length - 1].role === role) {
+            contents[contents.length - 1].parts[0].text += `\n${m.content}`;
+        } else {
+            contents.push({ role, parts: [{ text: m.content }] });
+        }
+    }
+    if (contents.length > 0 && contents[contents.length - 1].role === "user") {
+        contents.pop();
+    }
 
     const userParts: any[] = [{ text: userPrompt }];
     for (const url of imageUrls.slice(0, 3)) {
@@ -522,6 +551,7 @@ export async function generateAiReplyDetailed(
 
     if (!text) text = "what you mean?";
 
+    if (!cfg.history || typeof cfg.history !== "object") cfg.history = {};
     const limit = Math.max(2, Math.min(30, cfg.maxHistory || 10));
     const nextHistory = [
         ...history,
@@ -688,8 +718,9 @@ async function processAiDispatch(
         for (let i = 0; i < chunks.length; i++) {
             await sendChannelMessage(channelId, chunks[i], i === 0 && !cfg.disablePing ? message.id : undefined);
         }
-    } catch {
-        // Ignore AI reply errors silently so chat stays stable
+    } catch (err: any) {
+        logger.error("AI dispatch/send error:", err);
+        showToast(`AI reply error: ${String(err?.message || err).slice(0, 90)}`);
     }
 }
 
