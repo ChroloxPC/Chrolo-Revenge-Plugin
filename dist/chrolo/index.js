@@ -597,13 +597,51 @@ const AI_PROVIDERS = [
     { id: "deepseek", label: "DeepSeek", defaultBaseUrl: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat" },
     { id: "xai", label: "xAI Grok", defaultBaseUrl: "https://api.x.ai/v1", defaultModel: "grok-3-mini" },
     { id: "mistral", label: "Mistral", defaultBaseUrl: "https://api.mistral.ai/v1", defaultModel: "mistral-small-latest" },
-    { id: "nvidia", label: "Nvidia NIM", defaultBaseUrl: "https://integrate.api.nvidia.com/v1", defaultModel: "deepseek-ai/deepseek-v4-flash" },
+    { id: "nvidia", label: "Nvidia NIM", defaultBaseUrl: "https://integrate.api.nvidia.com/v1", defaultModel: "z-ai/glm-5.3-flash" },
     { id: "ollama", label: "Ollama / Local", defaultBaseUrl: "http://127.0.0.1:11434/v1", defaultModel: "llama3.2" },
     { id: "custom", label: "Custom URL", defaultBaseUrl: "", defaultModel: "" },
 ];
 const PROVIDER_IDS = new Set(AI_PROVIDERS.map((p) => p.id));
 function getProviderMeta(id) {
     return AI_PROVIDERS.find((p) => p.id === id) || AI_PROVIDERS[0];
+}
+function sanitizeApiKey(raw) {
+    let key = String(raw || "").trim();
+    if ((key.startsWith('"') && key.endsWith('"')) || (key.startsWith("'") && key.endsWith("'"))) {
+        key = key.slice(1, -1).trim();
+    }
+    return key.replace(/^bearer\s+/i, "").trim();
+}
+function resolveKeyForProvider(tier, provider, explicitKey) {
+    const direct = sanitizeApiKey(explicitKey);
+    if (direct)
+        return direct;
+    const cfg = getStorage().ai;
+    if (tier === "fast" && cfg.fastProvider === provider && sanitizeApiKey(cfg.fastApiKey)) {
+        return sanitizeApiKey(cfg.fastApiKey);
+    }
+    if (tier === "deep" && cfg.deepProvider === provider && sanitizeApiKey(cfg.deepApiKey)) {
+        return sanitizeApiKey(cfg.deepApiKey);
+    }
+    if (cfg.fastProvider === provider && sanitizeApiKey(cfg.fastApiKey)) {
+        return sanitizeApiKey(cfg.fastApiKey);
+    }
+    if (cfg.deepProvider === provider && sanitizeApiKey(cfg.deepApiKey)) {
+        return sanitizeApiKey(cfg.deepApiKey);
+    }
+    if (provider === "nvidia" && sanitizeApiKey(cfg.nvidiaApiKey)) {
+        return sanitizeApiKey(cfg.nvidiaApiKey);
+    }
+    const pools = [...(cfg.fastModels || []), ...(cfg.deepModels || [])];
+    for (const item of pools) {
+        if (item?.provider === provider && sanitizeApiKey(item.apiKey)) {
+            return sanitizeApiKey(item.apiKey);
+        }
+    }
+    if ((provider === "opencode" || provider === cfg.fastProvider) && sanitizeApiKey(cfg.apiKey)) {
+        return sanitizeApiKey(cfg.apiKey);
+    }
+    return "";
 }
 function buildModelSpec(tier, rawProvider, rawModel, rawKey, rawBase) {
     const cfg = getStorage().ai;
@@ -634,14 +672,16 @@ function buildModelSpec(tier, rawProvider, rawModel, rawKey, rawBase) {
         tier,
         provider,
         modelId,
-        apiKey: rawKey.trim(),
+        apiKey: resolveKeyForProvider(tier, provider, rawKey),
         baseUrl: baseUrl.replace(/\/+$/, ""),
     };
 }
 const rrIndex = { fast: 0, deep: 0 };
 function resolveTierSpecs(tier, rotate = false) {
     const cfg = getStorage().ai;
-    const specs = [];
+    const nativeProvider = tier === "fast" ? cfg.fastProvider : cfg.deepProvider;
+    const nativeSpecs = [];
+    const otherSpecs = [];
     const seen = new Set();
     const pushUnique = (spec) => {
         if (!spec)
@@ -649,32 +689,34 @@ function resolveTierSpecs(tier, rotate = false) {
         const key = `${spec.provider}|${spec.modelId}|${spec.baseUrl}|${spec.apiKey}`;
         if (!seen.has(key)) {
             seen.add(key);
-            specs.push(spec);
+            if (spec.provider === nativeProvider) {
+                nativeSpecs.push(spec);
+            }
+            else {
+                otherSpecs.push(spec);
+            }
         }
     };
-    const primary = buildModelSpec(tier, tier === "fast" ? cfg.fastProvider : cfg.deepProvider, tier === "fast" ? cfg.fastModel || cfg.model : cfg.deepModel || "", tier === "fast" ? cfg.fastApiKey || cfg.apiKey : cfg.deepApiKey || cfg.fastApiKey || cfg.apiKey, tier === "fast" ? cfg.fastBaseUrl || "" : cfg.deepBaseUrl || "");
+    const primary = buildModelSpec(tier, nativeProvider, tier === "fast" ? cfg.fastModel || cfg.model : cfg.deepModel || "", tier === "fast" ? cfg.fastApiKey : cfg.deepApiKey, tier === "fast" ? cfg.fastBaseUrl || "" : cfg.deepBaseUrl || "");
     pushUnique(primary);
     const pool = tier === "fast" ? cfg.fastModels : cfg.deepModels;
     if (Array.isArray(pool)) {
         for (const item of pool) {
             if (!item || !item.enabled)
                 continue;
-            const fallbackKey = item.apiKey?.trim() ||
-                (tier === "fast" ? cfg.fastApiKey || cfg.apiKey : cfg.deepApiKey || cfg.fastApiKey || cfg.apiKey) ||
-                "";
-            pushUnique(buildModelSpec(tier, item.provider, item.modelId, fallbackKey, item.baseUrl || ""));
+            pushUnique(buildModelSpec(tier, item.provider, item.modelId, item.apiKey || "", item.baseUrl || ""));
         }
     }
-    if (rotate && cfg.multiModelStrategy === "round_robin" && specs.length > 1) {
-        const start = rrIndex[tier] % specs.length;
-        rrIndex[tier] = (rrIndex[tier] + 1) % specs.length;
-        return [...specs.slice(start), ...specs.slice(0, start)];
+    if (rotate && cfg.multiModelStrategy === "round_robin" && nativeSpecs.length > 1) {
+        const start = rrIndex[tier] % nativeSpecs.length;
+        rrIndex[tier] = (rrIndex[tier] + 1) % nativeSpecs.length;
+        return [...nativeSpecs.slice(start), ...nativeSpecs.slice(0, start), ...otherSpecs];
     }
-    return specs;
+    return [...nativeSpecs, ...otherSpecs];
 }
 function isChatCapableModelId(id) {
     const lower = id.toLowerCase();
-    return !/(embedding|embed-|whisper|tts|dall-e|moderation|imagen|veo-|aqa|realtime|transcribe|robotics|computer-use|rerank|guard|safety|shield|retriever|nemoretriever|ocr|parakeet|canary|riva|bge-|e5-)/.test(lower);
+    return !/(embedding|embed-|embed\b|whisper|tts|dall-e|moderation|imagen|veo-|aqa|realtime|transcribe|robotics|computer-use|rerank|guard|safety|shield|retriever|nemoretriever|ocr|parakeet|canary|riva|bge-|e5-|gliner|video-detector|nvclip|decider|ising-calibration|topic-control|content-safety|translate-)/.test(lower);
 }
 function pickPreferredModel(tier, modelIds) {
     if (modelIds.length === 0)
@@ -689,7 +731,7 @@ async function discoverModels(provider, rawBaseUrl, rawApiKey) {
     const baseUrl = (rawBaseUrl.trim() || meta.defaultBaseUrl)
         .replace(/\/chat\/completions\/?$/i, "")
         .replace(/\/+$/, "");
-    const apiKey = rawApiKey.trim();
+    const apiKey = sanitizeApiKey(rawApiKey);
     if (!baseUrl) {
         throw new Error(`Enter a Base URL for ${meta.label} first.`);
     }
@@ -1177,6 +1219,7 @@ async function generateAiReplyDetailed(userId, rawPrompt, options = {}) {
     let text = "";
     let usedSpec = primaryQueue[0];
     let usedFallback = false;
+    let firstError = null;
     let lastError = null;
     let succeeded = false;
     for (let i = 0; i < primaryQueue.length; i++) {
@@ -1191,6 +1234,8 @@ async function generateAiReplyDetailed(userId, rawPrompt, options = {}) {
         catch (err) {
             if (isModelGoneError(err))
                 disableDeadModel(candidate);
+            if (!firstError)
+                firstError = err;
             lastError = err;
         }
     }
@@ -1206,6 +1251,8 @@ async function generateAiReplyDetailed(userId, rawPrompt, options = {}) {
             catch (err) {
                 if (isModelGoneError(err))
                     disableDeadModel(candidate);
+                if (!firstError)
+                    firstError = err;
                 lastError = err;
             }
         }
@@ -1223,14 +1270,14 @@ async function generateAiReplyDetailed(userId, rawPrompt, options = {}) {
             usedSpec = freeSpec;
             usedFallback = true;
             succeeded = true;
-            toasts.showToast(`Primary AI failed (${String(lastError?.message || "").slice(0, 45)}), used free fallback`);
+            toasts.showToast(`Primary AI failed (${String((firstError || lastError)?.message || "").slice(0, 45)}), used free fallback`);
         }
         catch {
-            throw lastError;
+            throw firstError || lastError;
         }
     }
     if (!succeeded) {
-        throw lastError || new Error("All AI models failed.");
+        throw firstError || lastError || new Error("All AI models failed.");
     }
     if (!text)
         text = "what you mean?";
@@ -1260,11 +1307,7 @@ async function generateAiReply(userId, prompt, options = {}) {
 }
 async function testModelEntry(tier, entry) {
     const start = Date.now();
-    const cfg = getStorage().ai;
-    const fallbackKey = entry.apiKey?.trim() ||
-        (tier === "fast" ? cfg.fastApiKey || cfg.apiKey : cfg.deepApiKey || cfg.fastApiKey || cfg.apiKey) ||
-        "";
-    const spec = buildModelSpec(tier, entry.provider, entry.modelId, fallbackKey, entry.baseUrl || "");
+    const spec = buildModelSpec(tier, entry.provider, entry.modelId, entry.apiKey || "", entry.baseUrl || "");
     if (!spec) {
         throw new Error(`Invalid ${tier} model entry.`);
     }
@@ -1288,45 +1331,96 @@ function isModelGoneError(err) {
     return /\b(410|404)\b|end of life|deprecated|does not exist|not found/i.test(msg);
 }
 async function testAiTier(tier) {
-    const specs = resolveTierSpecs(tier, false);
-    if (specs.length === 0) {
+    const cfg = getStorage().ai;
+    const nativeProvider = tier === "fast" ? cfg.fastProvider : cfg.deepProvider;
+    const tierSpecs = resolveTierSpecs(tier, false);
+    const nativeSpecs = tierSpecs.filter((s) => s.provider === nativeProvider);
+    const otherTierPoolSpecs = tierSpecs.filter((s) => s.provider !== nativeProvider);
+    // Build ordered fallback queue: other providers in same tier -> other tier (when fallbackOnError) -> free OpenCode
+    const fallbackSpecs = [...otherTierPoolSpecs];
+    const seen = new Set(tierSpecs.map((s) => `${s.provider}|${s.modelId}|${s.baseUrl}|${s.apiKey}`));
+    const pushFallback = (spec) => {
+        const key = `${spec.provider}|${spec.modelId}|${spec.baseUrl}|${spec.apiKey}`;
+        if (!seen.has(key)) {
+            seen.add(key);
+            fallbackSpecs.push(spec);
+        }
+    };
+    if (cfg.fallbackOnError) {
+        const otherTier = tier === "fast" ? "deep" : "fast";
+        for (const s of resolveTierSpecs(otherTier, false)) {
+            pushFallback(s);
+        }
+    }
+    if (cfg.fallbackToFree) {
+        pushFallback({
+            tier,
+            provider: "opencode",
+            modelId: "deepseek-v4-flash-free",
+            apiKey: "",
+            baseUrl: "https://opencode.ai/zen/v1",
+        });
+    }
+    if (nativeSpecs.length === 0 && fallbackSpecs.length === 0) {
         throw new Error(tier === "deep"
             ? "Deep Model ID is empty. Pick a Deep provider, discover models, or add one to the Deep pool."
             : "Fast Model ID is empty. Pick a Fast provider or enter a Fast Model ID.");
     }
-    const skipped = [];
-    let lastErr = null;
-    for (const spec of specs) {
+    const nativeErrors = [];
+    const skippedDead = [];
+    // 1. Test all native-provider models first
+    for (const spec of nativeSpecs) {
         const start = Date.now();
         try {
             const reply = await callSpec(spec, "Reply briefly with 'OK' and your model name.", [], "Say OK to confirm connection.", [], false);
             const ms = Date.now() - start;
-            const cfg = getStorage().ai;
-            if (skipped.length > 0) {
-                // Promote working model to primary if primary was EOL/dead
-                if (tier === "fast" && skipped.includes(cfg.fastModel)) {
-                    cfg.fastProvider = spec.provider;
+            if (skippedDead.length > 0) {
+                if (tier === "fast" && skippedDead.includes(cfg.fastModel)) {
                     cfg.fastModel = spec.modelId;
                     cfg.fastBaseUrl = spec.baseUrl;
                 }
-                else if (tier === "deep" && skipped.includes(cfg.deepModel)) {
-                    cfg.deepProvider = spec.provider;
+                else if (tier === "deep" && skippedDead.includes(cfg.deepModel)) {
                     cfg.deepModel = spec.modelId;
                     cfg.deepBaseUrl = spec.baseUrl;
                 }
             }
-            const note = skipped.length > 0 ? ` (skipped ${skipped.length} dead/EOL)` : "";
+            const note = skippedDead.length > 0 ? ` (skipped ${skippedDead.length} dead/EOL)` : "";
             return `${spec.provider}:${spec.modelId} (${ms}ms)${note}: ${(reply || "OK").slice(0, 110)}`;
         }
         catch (err) {
-            lastErr = err;
-            skipped.push(spec.modelId);
+            const errMsg = String(err?.message || err);
+            nativeErrors.push(`${spec.provider}:${spec.modelId} → ${errMsg}`);
+            if (isModelGoneError(err)) {
+                skippedDead.push(spec.modelId);
+                disableDeadModel(spec);
+            }
+        }
+    }
+    // 2. Native failed -> fall back to other pool models / other tier / free OpenCode
+    const fallbackErrors = [];
+    for (const spec of fallbackSpecs) {
+        const start = Date.now();
+        try {
+            const reply = await callSpec(spec, "Reply briefly with 'OK' and your model name.", [], "Say OK to confirm connection.", [], false);
+            const ms = Date.now() - start;
+            const nativeSummary = nativeErrors.length > 0 ? `Native failed:\n• ${nativeErrors.slice(0, 2).join("\n• ")}\n` : "";
+            return `${nativeSummary}Fallback OK → ${spec.provider}:${spec.modelId} (${ms}ms): ${(reply || "OK").slice(0, 100)}`;
+        }
+        catch (err) {
+            const errMsg = String(err?.message || err);
+            fallbackErrors.push(`${spec.provider}:${spec.modelId} → ${errMsg}`);
             if (isModelGoneError(err)) {
                 disableDeadModel(spec);
             }
         }
     }
-    throw lastErr || new Error(`All ${tier} models failed.`);
+    const lines = [];
+    if (nativeErrors.length > 0)
+        lines.push(nativeErrors[0]);
+    if (fallbackErrors.length > 0 && fallbackErrors[0] !== nativeErrors[0]) {
+        lines.push(`Fallback: ${fallbackErrors[0]}`);
+    }
+    throw new Error(lines.join(" | ") || `All ${tier} models failed.`);
 }
 async function generateNvidiaImage(prompt, channelId) {
     const apiKey = getStorage().ai.nvidiaApiKey?.trim();
