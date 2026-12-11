@@ -1377,7 +1377,7 @@ export default function Settings() {
                 <>
                     <SectionCard
                         title="Discord Quest Auto-Completer"
-                        subtitle={`Status: ${questRunner.running ? "Running..." : "Idle"}`}
+                        subtitle={`Status: ${questRunner.running ? "Running..." : "Idle"} • Supports Video, Mobile Video, Desktop/Xbox/PS Play, Activity & Achievements`}
                         accent={COLORS.green}
                     >
                         <ActionButton
@@ -1385,6 +1385,13 @@ export default function Settings() {
                             color={COLORS.green}
                             onPress={() => {
                                 if (!questRunner.running) void questRunner.runAllValid();
+                            }}
+                        />
+                        <ActionButton
+                            title="Claim Completed Rewards"
+                            color={COLORS.accent}
+                            onPress={() => {
+                                questRunner.claimAllRewards().then((msg) => showToast(msg));
                             }}
                         />
                         <ActionButton

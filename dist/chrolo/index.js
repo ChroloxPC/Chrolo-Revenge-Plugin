@@ -1409,7 +1409,17 @@ function stopRpcLoop() {
         clearInterval(rpcTimer);
         rpcTimer = null;
     }
-}class QuestRunner {
+}const SUPPORTED_TASKS = [
+    "WATCH_VIDEO",
+    "WATCH_VIDEO_ON_MOBILE",
+    "PLAY_ON_DESKTOP",
+    "PLAY_ON_XBOX",
+    "PLAY_ON_PLAYSTATION",
+    "STREAM_ON_DESKTOP",
+    "PLAY_ACTIVITY",
+    "ACHIEVEMENT_IN_ACTIVITY",
+];
+class QuestRunner {
     constructor() {
         this.running = false;
         this.stopped = false;
@@ -1427,7 +1437,7 @@ function stopRpcLoop() {
     }
     log(msg) {
         const line = `[${new Date().toLocaleTimeString()}] ${msg}`;
-        this.logs = [line, ...this.logs].slice(0, 80);
+        this.logs = [line, ...this.logs].slice(0, 100);
         this.emit();
     }
     sleep(ms) {
@@ -1445,21 +1455,55 @@ function stopRpcLoop() {
             this.abortHandles.add(cancel);
         });
     }
-    async fetchQuests() {
+    isExpired(q) {
+        return Date.now() > new Date(q.config.expires_at).getTime();
+    }
+    isCompleted(q) {
+        return Boolean(q.user_status?.completed_at);
+    }
+    hasClaimed(q) {
+        return Boolean(q.user_status?.claimed_at);
+    }
+    getTasks(q) {
+        return (q.config.task_config_v2 || q.config.task_config)?.tasks || {};
+    }
+    async fetchQuests(includeExcluded = false) {
         const RestAPI = getRestAPI();
         if (!RestAPI?.get)
             throw new Error("RestAPI unavailable");
         const res = await RestAPI.get({ url: "/quests/@me" });
         const body = res?.body ?? res;
-        return Array.isArray(body?.quests) ? body.quests : [];
+        if (body?.quest_enrollment_blocked_until) {
+            throw new Error(`Quest enrollment blocked until ${body.quest_enrollment_blocked_until}`);
+        }
+        const quests = Array.isArray(body?.quests) ? [...body.quests] : [];
+        if (includeExcluded && Array.isArray(body?.excluded_quests)) {
+            for (const ex of body.excluded_quests) {
+                if (!ex?.id)
+                    continue;
+                try {
+                    const exRes = await RestAPI.get({ url: `/quests/${ex.id}` });
+                    const cfg = exRes?.body ?? exRes;
+                    if (cfg?.application) {
+                        quests.push({
+                            id: ex.id,
+                            config: cfg,
+                            user_status: null,
+                        });
+                    }
+                }
+                catch {
+                    // skip unreachable excluded quest
+                }
+            }
+        }
+        return quests;
     }
     filterValid(quests) {
-        const now = Date.now();
-        return quests.filter((q) => {
-            const expired = now > new Date(q.config.expires_at).getTime();
-            const completed = Boolean(q.user_status?.completed_at);
-            return !expired && !completed;
-        });
+        return quests.filter((q) => !this.isCompleted(q) && !this.isExpired(q));
+    }
+    filterClaimable(quests) {
+        return quests.filter((q) => this.isCompleted(q) && !this.hasClaimed(q));
     }
     stopAll() {
         this.stopped = true;
@@ -1467,7 +1511,77 @@ function stopRpcLoop() {
         for (const cancel of this.abortHandles)
             cancel();
         this.abortHandles.clear();
-        this.log("Stopped quest runner.");
+        this.log("Stopped Quest runner.");
+    }
+    async enroll(quest, isAndroid) {
+        const RestAPI = getRestAPI();
+        const res = await RestAPI.post({
+            url: `/quests/${quest.id}/enroll`,
+            body: {
+                location: isAndroid ? 12 : 11,
+                is_targeted: false,
+                metadata_sealed: null,
+                traffic_metadata_raw: quest.traffic_metadata_raw ?? null,
+                traffic_metadata_sealed: quest.traffic_metadata_sealed ?? null,
+            },
+        });
+        quest.user_status = res?.body ?? res;
+    }
+    async claimReward(quest) {
+        const RestAPI = getRestAPI();
+        const name = quest.config.messages?.quest_name || quest.config.application?.name || quest.id;
+        if (!this.isCompleted(quest) || this.hasClaimed(quest))
+            return false;
+        try {
+            const platform = quest.config.rewards_config?.platforms?.[0] ?? 0;
+            const res = await RestAPI.post({
+                url: `/quests/${quest.id}/claim-reward`,
+                body: {
+                    platform,
+                    location: 11,
+                    is_targeted: false,
+                    metadata_raw: null,
+                    metadata_sealed: null,
+                    traffic_metadata_raw: quest.traffic_metadata_raw ?? null,
+                    traffic_metadata_sealed: quest.traffic_metadata_sealed ?? null,
+                },
+            });
+            quest.user_status = res?.body ?? res;
+            this.log(`[${name}] Claimed reward!`);
+            return true;
+        }
+        catch (err) {
+            const body = err?.body ?? err;
+            if (body?.captcha_key || body?.captcha_sitekey) {
+                this.log(`[${name}] Captcha required — claim this reward manually in Discord Quests tab.`);
+            }
+            else {
+                this.log(`[${name}] Claim failed: ${err?.message || "Unknown error"}`);
+            }
+            return false;
+        }
+    }
+    async claimAllRewards() {
+        this.log("Checking for completed unclaimed quests...");
+        try {
+            const all = await this.fetchQuests(false);
+            const claimable = this.filterClaimable(all);
+            if (claimable.length === 0) {
+                this.log("No unclaimed completed quests found.");
+                return "No unclaimed completed quests.";
+            }
+            let claimed = 0;
+            for (const q of claimable) {
+                if (await this.claimReward(q))
+                    claimed++;
+                await this.sleep(1000).catch(() => { });
+            }
+            return `Claimed ${claimed}/${claimable.length} quest reward(s).`;
+        }
+        catch (e) {
+            this.log(`Claim check failed: ${e?.message || e}`);
+            return `Claim failed: ${e?.message || e}`;
+        }
     }
     async runAllValid() {
         if (this.running)
@@ -1476,7 +1590,7 @@ function stopRpcLoop() {
         this.stopped = false;
         this.log("Fetching active quests...");
         try {
-            const all = await this.fetchQuests();
+            const all = await this.fetchQuests(false);
             const valid = this.filterValid(all);
             if (valid.length === 0) {
                 this.log("No incomplete active quests found.");
@@ -1499,100 +1613,234 @@ function stopRpcLoop() {
         }
     }
     async processQuest(quest) {
-        const RestAPI = getRestAPI();
         const name = quest.config.messages?.quest_name || quest.config.application?.name || quest.id;
+        const tasks = this.getTasks(quest);
+        const isAndroid = Boolean(tasks.WATCH_VIDEO_ON_MOBILE) && !Boolean(tasks.WATCH_VIDEO);
         if (!quest.user_status?.enrolled_at) {
-            this.log(`[${name}] Enrolling...`);
+            this.log(`[${name}] Enrolling (${isAndroid ? "Mobile" : "Desktop"})...`);
             try {
-                const enrollRes = await RestAPI.post({
-                    url: `/quests/${quest.id}/enroll`,
-                    body: { location: 11, is_targeted: false, metadata_raw: null },
-                });
-                quest.user_status = enrollRes?.body ?? enrollRes;
+                await this.enroll(quest, isAndroid);
             }
             catch (e) {
                 this.log(`[${name}] Enroll failed: ${e?.message || e}`);
                 return;
             }
         }
-        const tasks = (quest.config.task_config || quest.config.task_config_v2)?.tasks || {};
-        const playKey = Object.keys(tasks).find((k) => k === "PLAY_ON_DESKTOP");
-        const videoKey = Object.keys(tasks).find((k) => ["WATCH_VIDEO", "WATCH_VIDEO_ON_MOBILE"].includes(k));
-        if (videoKey) {
-            await this.runVideo(quest, name, tasks[videoKey].target, videoKey);
-        }
-        else if (playKey) {
-            await this.runPlay(quest, name, tasks[playKey].target, playKey);
-        }
         else {
+            this.log(`[${name}] Already enrolled.`);
+        }
+        const taskName = SUPPORTED_TASKS.find((k) => tasks[k] != null);
+        if (!taskName) {
             this.log(`[${name}] Unsupported quest task type.`);
+            return;
+        }
+        const secondsNeeded = tasks[taskName].target;
+        const secondsDone = quest.user_status?.progress?.[taskName]?.value ?? 0;
+        switch (taskName) {
+            case "WATCH_VIDEO":
+            case "WATCH_VIDEO_ON_MOBILE":
+                await this.runVideo(quest, name, secondsNeeded, secondsDone);
+                break;
+            case "PLAY_ON_DESKTOP":
+            case "PLAY_ON_XBOX":
+            case "PLAY_ON_PLAYSTATION":
+                await this.runPlayPlatform(quest, name, secondsNeeded, taskName);
+                break;
+            case "PLAY_ACTIVITY":
+                await this.runPlayActivity(quest, name, secondsNeeded, taskName);
+                break;
+            case "ACHIEVEMENT_IN_ACTIVITY":
+                await this.runAchievementInActivity(quest, name, secondsNeeded);
+                break;
+            case "STREAM_ON_DESKTOP":
+                this.log(`[${name}] Stream quests require Discord Desktop app.`);
+                break;
         }
     }
-    async runVideo(quest, name, target, taskKey) {
+    async runVideo(quest, name, secondsNeeded, initialDone) {
         const RestAPI = getRestAPI();
-        let current = quest.user_status?.progress?.[taskKey]?.value || 0;
-        this.log(`[${name}] Running video task (${current}/${target}s)...`);
-        while (current < target && !this.stopped) {
-            current = Math.min(target, current + 7);
-            try {
-                const res = await RestAPI.post({
-                    url: `/quests/${quest.id}/video-progress`,
-                    body: { timestamp: current + Math.random() },
-                });
-                const body = res?.body ?? res;
-                if (body?.completed_at) {
-                    this.log(`[${name}] COMPLETED!`);
-                    return;
+        const maxFuture = 10;
+        const speed = 7;
+        const intervalSec = 7;
+        const enrolledAt = quest.user_status?.enrolled_at
+            ? new Date(quest.user_status.enrolled_at).getTime()
+            : Date.now();
+        let secondsDone = initialDone;
+        let completed = false;
+        this.log(`[${name}] Spoofing video (${secondsDone}/${secondsNeeded}s)...`);
+        while (!this.stopped) {
+            const maxAllowed = Math.floor((Date.now() - enrolledAt) / 1000) + maxFuture;
+            const diff = maxAllowed - secondsDone;
+            const timestamp = secondsDone + speed;
+            if (diff >= speed) {
+                try {
+                    const res = await RestAPI.post({
+                        url: `/quests/${quest.id}/video-progress`,
+                        body: { timestamp: Math.min(secondsNeeded, timestamp + Math.random()) },
+                    });
+                    const body = res?.body ?? res;
+                    completed = body?.completed_at != null;
+                    secondsDone = Math.min(secondsNeeded, timestamp);
+                    this.log(`[${name}] Video progress: ${Math.floor(secondsDone)}/${secondsNeeded}s`);
+                    if (completed)
+                        break;
                 }
-                this.log(`[${name}] Progress ${Math.floor(current)}/${target}s`);
-                await this.sleep(2000);
+                catch (e) {
+                    this.log(`[${name}] Video error: ${e?.message || e}`);
+                }
             }
-            catch (e) {
-                if (e?.message === "Stopped")
-                    return;
-                this.log(`[${name}] Video error: ${e?.message || e}`);
-                await this.sleep(5000).catch(() => { });
-            }
+            if (timestamp >= secondsNeeded)
+                break;
+            await this.sleep(intervalSec * 1000).catch(() => { });
         }
-        if (current >= target && !this.stopped) {
+        if (!completed && !this.stopped) {
             await RestAPI.post({
                 url: `/quests/${quest.id}/video-progress`,
-                body: { timestamp: target },
+                body: { timestamp: secondsNeeded },
             }).catch(() => { });
-            this.log(`[${name}] Completed target timestamp.`);
+        }
+        if (!this.stopped) {
+            this.log(`[${name}] Video quest completed!`);
         }
     }
-    async runPlay(quest, name, target, taskKey) {
+    async runPlayPlatform(quest, name, secondsNeeded, taskName) {
         const RestAPI = getRestAPI();
         const appId = quest.config.application.id;
-        let current = quest.user_status?.progress?.[taskKey]?.value || 0;
-        this.log(`[${name}] Running play heartbeat (${current}/${target}s)...`);
-        while (current < target && !this.stopped) {
+        const appName = quest.config.application.name;
+        const intervalSec = 20;
+        this.log(`[${name}] Spoofing game "${appName}" (${taskName})...`);
+        while (!this.isCompleted(quest) && !this.stopped) {
+            const secondsDone = quest.user_status?.progress?.[taskName]?.value ?? 0;
             try {
                 const res = await RestAPI.post({
                     url: `/quests/${quest.id}/heartbeat`,
                     body: { application_id: appId, terminal: false },
                 });
-                const body = res?.body ?? res;
-                const progressVal = body?.user_status?.progress?.[taskKey]?.value;
-                current = typeof progressVal === "number" ? progressVal : current + 30;
-                this.log(`[${name}] Heartbeat ${current}/${target}s`);
-                if (current >= target) {
-                    await RestAPI.post({
-                        url: `/quests/${quest.id}/heartbeat`,
-                        body: { application_id: appId, terminal: true },
-                    });
-                    this.log(`[${name}] COMPLETED!`);
-                    return;
-                }
-                await this.sleep(30000);
+                quest.user_status = res?.body ?? res;
+                const updatedDone = quest.user_status?.progress?.[taskName]?.value ?? secondsDone;
+                const minsLeft = Math.max(0, Math.ceil((secondsNeeded - updatedDone) / 60));
+                this.log(`[${name}] ${appName}: ${updatedDone}/${secondsNeeded}s (~${minsLeft}m left)`);
+                if (this.isCompleted(quest) || updatedDone >= secondsNeeded)
+                    break;
             }
             catch (e) {
-                if (e?.message === "Stopped")
-                    return;
                 this.log(`[${name}] Heartbeat error: ${e?.message || e}`);
-                await this.sleep(5000).catch(() => { });
             }
+            await this.sleep(intervalSec * 1000).catch(() => { });
+        }
+        if (!this.stopped) {
+            const res = await RestAPI.post({
+                url: `/quests/${quest.id}/heartbeat`,
+                body: { application_id: appId, terminal: true },
+            }).catch(() => null);
+            if (res)
+                quest.user_status = res?.body ?? res;
+            this.log(`[${name}] Quest completed!`);
+        }
+    }
+    async runPlayActivity(quest, name, secondsNeeded, taskName) {
+        const RestAPI = getRestAPI();
+        const appName = quest.config.application.name;
+        const selfId = getCurrentUserId() || "1";
+        const streamKey = `call:${selfId}:${selfId}`;
+        const intervalSec = 20;
+        this.log(`[${name}] Spoofing activity "${appName}"...`);
+        while (!this.isCompleted(quest) && !this.stopped) {
+            const secondsDone = quest.user_status?.progress?.[taskName]?.value ?? 0;
+            try {
+                const res = await RestAPI.post({
+                    url: `/quests/${quest.id}/heartbeat`,
+                    body: { stream_key: streamKey, terminal: false },
+                });
+                quest.user_status = res?.body ?? res;
+                const updatedDone = quest.user_status?.progress?.[taskName]?.value ?? secondsDone;
+                const minsLeft = Math.max(0, Math.ceil((secondsNeeded - updatedDone) / 60));
+                this.log(`[${name}] Activity: ${updatedDone}/${secondsNeeded}s (~${minsLeft}m left)`);
+                if (this.isCompleted(quest) || updatedDone >= secondsNeeded)
+                    break;
+            }
+            catch (e) {
+                this.log(`[${name}] Activity error: ${e?.message || e}`);
+            }
+            await this.sleep(intervalSec * 1000).catch(() => { });
+        }
+        if (!this.stopped) {
+            const res = await RestAPI.post({
+                url: `/quests/${quest.id}/heartbeat`,
+                body: { stream_key: streamKey, terminal: true },
+            }).catch(() => null);
+            if (res)
+                quest.user_status = res?.body ?? res;
+            this.log(`[${name}] Activity quest completed!`);
+        }
+    }
+    async runAchievementInActivity(quest, name, target) {
+        const RestAPI = getRestAPI();
+        const appId = quest.config.application.id;
+        const appName = quest.config.application.name;
+        this.log(`[${name}] Authorizing activity "${appName}"...`);
+        try {
+            const authRes = await RestAPI.post({
+                url: `/oauth2/authorize?response_type=code&client_id=${encodeURIComponent(appId)}&scope=${encodeURIComponent("identify applications.commands applications.entitlements")}&state=`,
+                body: {
+                    permissions: "0",
+                    authorize: true,
+                    integration_type: 1,
+                    location_context: { guild_id: "10000", channel_id: "10000", channel_type: 10000 },
+                },
+            });
+            const location = (authRes?.body ?? authRes)?.location;
+            let authCode = null;
+            if (location) {
+                const qMatch = String(location).match(/[?&]code=([^&]+)/);
+                authCode = qMatch ? decodeURIComponent(qMatch[1]) : null;
+            }
+            if (!authCode) {
+                this.log(`[${name}] No OAuth code returned for ${appName}.`);
+                return;
+            }
+            const referrer = `https://${appId}.discordsays.com/`;
+            const tokenRes = await fetch(`https://${appId}.discordsays.com/.proxy/acf/authorize`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Discord-Quest-ID": quest.id,
+                    Referer: referrer,
+                },
+                body: JSON.stringify({ code: authCode }),
+            });
+            const tokenData = await tokenRes.json().catch(() => ({}));
+            const token = tokenData?.token;
+            if (!token) {
+                this.log(`[${name}] Failed to obtain activity auth token.`);
+                return;
+            }
+            const progRes = await fetch(`https://${appId}.discordsays.com/.proxy/acf/quest/progress`, {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "X-Auth-Token": token,
+                    "X-Discord-Quest-ID": quest.id,
+                    Referer: referrer,
+                },
+                body: JSON.stringify({ progress: target }),
+            });
+            if (progRes.ok) {
+                this.log(`[${name}] Achievement quest completed!`);
+            }
+            else {
+                this.log(`[${name}] Activity progress returned HTTP ${progRes.status}.`);
+            }
+            // Deauthorize OAuth token
+            const tokensRes = await RestAPI.get({ url: "/oauth2/tokens" }).catch(() => null);
+            const list = tokensRes?.body ?? tokensRes ?? [];
+            const match = Array.isArray(list) ? list.find((t) => t?.application?.id === appId) : null;
+            if (match?.id) {
+                await RestAPI.del({ url: `/oauth2/tokens/${match.id}` }).catch(() => { });
+            }
+        }
+        catch (e) {
+            this.log(`[${name}] Achievement quest error: ${e?.message || e}`);
         }
     }
 }
@@ -2411,9 +2659,9 @@ function registerChroloCommands() {
     // /chrolo-quests
     unreg.push(commands.registerCommand({
         name: "chrolo-quests",
-        description: "Auto-complete active Discord quests",
+        description: "Auto-complete active Discord quests or claim completed rewards",
         options: [
-            { name: "action", description: "start | stop | list", type: 3, required: false },
+            { name: "action", description: "start | stop | list | claim", type: 3, required: false },
         ],
         execute: async (args, ctx) => {
             const action = (getArg(args, "action") || "start").toLowerCase();
@@ -2422,9 +2670,14 @@ function registerChroloCommands() {
                 sendEphemeral(ctx.channel.id, "Stopped Quest runner.");
                 return;
             }
+            if (action === "claim") {
+                const summary = await questRunner.claimAllRewards();
+                sendEphemeral(ctx.channel.id, summary);
+                return;
+            }
             if (action === "list") {
                 try {
-                    const valid = questRunner.filterValid(await questRunner.fetchQuests());
+                    const valid = questRunner.filterValid(await questRunner.fetchQuests(true));
                     if (!valid.length) {
                         sendEphemeral(ctx.channel.id, "No active incomplete quests found.");
                         return;
@@ -2437,8 +2690,8 @@ function registerChroloCommands() {
                 }
                 return;
             }
-            sendEphemeral(ctx.channel.id, "Started Quest auto-completer. Check Plugin Settings -> Tools for live logs.");
-            questRunner.runAllValid();
+            sendEphemeral(ctx.channel.id, "Started Quest auto-completer. Check Plugin Settings -> Quests & Clone for live logs.");
+            void questRunner.runAllValid();
         },
     }));
     // /chrolo-clone
@@ -3316,10 +3569,13 @@ function Settings() {
                         toasts.showToast("AI conversation history cleared");
                     } })))),
         tab === "tools" && (common.React.createElement(common.React.Fragment, null,
-            common.React.createElement(SectionCard, { title: "Discord Quest Auto-Completer", subtitle: `Status: ${questRunner.running ? "Running..." : "Idle"}`, accent: COLORS.green },
+            common.React.createElement(SectionCard, { title: "Discord Quest Auto-Completer", subtitle: `Status: ${questRunner.running ? "Running..." : "Idle"} • Supports Video, Mobile Video, Desktop/Xbox/PS Play, Activity & Achievements`, accent: COLORS.green },
                 common.React.createElement(ActionButton, { title: questRunner.running ? "Quest Runner Active..." : "Start Active Quests", color: COLORS.green, onPress: () => {
                         if (!questRunner.running)
                             void questRunner.runAllValid();
+                    } }),
+                common.React.createElement(ActionButton, { title: "Claim Completed Rewards", color: COLORS.accent, onPress: () => {
+                        questRunner.claimAllRewards().then((msg) => toasts.showToast(msg));
                     } }),
                 common.React.createElement(ActionButton, { title: "Stop Quest Runner", color: COLORS.danger, onPress: () => questRunner.stopAll() }),
                 questRunner.logs.length > 0 && (common.React.createElement(View, { style: { marginTop: 10 } },

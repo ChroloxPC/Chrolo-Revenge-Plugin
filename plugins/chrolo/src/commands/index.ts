@@ -323,9 +323,9 @@ export function registerChroloCommands(): Array<() => void> {
     unreg.push(
         registerCommand({
             name: "chrolo-quests",
-            description: "Auto-complete active Discord quests",
+            description: "Auto-complete active Discord quests or claim completed rewards",
             options: [
-                { name: "action", description: "start | stop | list", type: 3, required: false },
+                { name: "action", description: "start | stop | list | claim", type: 3, required: false },
             ],
             execute: async (args, ctx) => {
                 const action = (getArg<string>(args, "action") || "start").toLowerCase();
@@ -334,9 +334,14 @@ export function registerChroloCommands(): Array<() => void> {
                     sendEphemeral(ctx.channel.id, "Stopped Quest runner.");
                     return;
                 }
+                if (action === "claim") {
+                    const summary = await questRunner.claimAllRewards();
+                    sendEphemeral(ctx.channel.id, summary);
+                    return;
+                }
                 if (action === "list") {
                     try {
-                        const valid = questRunner.filterValid(await questRunner.fetchQuests());
+                        const valid = questRunner.filterValid(await questRunner.fetchQuests(true));
                         if (!valid.length) {
                             sendEphemeral(ctx.channel.id, "No active incomplete quests found.");
                             return;
@@ -351,8 +356,8 @@ export function registerChroloCommands(): Array<() => void> {
                     return;
                 }
 
-                sendEphemeral(ctx.channel.id, "Started Quest auto-completer. Check Plugin Settings -> Tools for live logs.");
-                questRunner.runAllValid();
+                sendEphemeral(ctx.channel.id, "Started Quest auto-completer. Check Plugin Settings -> Quests & Clone for live logs.");
+                void questRunner.runAllValid();
             },
         })
     );

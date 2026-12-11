@@ -73,7 +73,7 @@ https://raw.githubusercontent.com/ChroloxPC/Chrolo-Revenge-Plugin/main/dist/chro
     <td width="50%" valign="top">
       <h3>🏆 Quests &amp; Server Cloner</h3>
       <ul>
-        <li><strong>Quest Auto-Completer</strong>: Fetches active quests, auto-enrolls, and completes <code>WATCH_VIDEO</code>, <code>WATCH_VIDEO_ON_MOBILE</code>, and <code>PLAY_ON_DESKTOP</code> tasks with live logs</li>
+        <li><strong>Quest Auto-Completer</strong>: Auto-enrolls and completes <code>WATCH_VIDEO</code>, <code>WATCH_VIDEO_ON_MOBILE</code>, <code>PLAY_ON_DESKTOP</code>, <code>PLAY_ON_XBOX</code>, <code>PLAY_ON_PLAYSTATION</code>, <code>PLAY_ACTIVITY</code>, and <code>ACHIEVEMENT_IN_ACTIVITY</code> quests with reward claiming &amp; live logs</li>
         <li><strong>Server Cloner</strong>: Clones roles, categories, channels, permission overwrites, emojis, and server name/icon with rate-limit pacing and live progress logs</li>
       </ul>
     </td>
@@ -99,7 +99,7 @@ https://raw.githubusercontent.com/ChroloxPC/Chrolo-Revenge-Plugin/main/dist/chro
 | `/chrolo-ai` | Ask Chrolo AI or toggle channel auto-reply | `prompt`, `deep`, `web`, `toggle_channel`, `reset_history`, `send` |
 | `/chrolo-img` | Generate an image using Nvidia SD3 Medium | `prompt` |
 | `/chrolo-rpc` | Control Rich Presence, PS5/Crunchyroll spoof, or games | `enabled`, `spoof`, `game`, `type`, `name`, `details`, `state` |
-| `/chrolo-quests` | Auto-complete or list active Discord quests | `action` (`start` / `stop` / `list`) |
+| `/chrolo-quests` | Auto-complete, list, or claim Discord quests | `action` (`start` / `stop` / `list` / `claim`) |
 | `/chrolo-clone` | Clone a server's structure to a target server | `source_guild_id`, `target_guild_id` |
 | `/chrolo-afk` | Toggle AFK auto-reply and custom reason | `enabled`, `reason` |
 | `/chrolo-calc` | Evaluate math expressions safely | `expression`, `send` |
