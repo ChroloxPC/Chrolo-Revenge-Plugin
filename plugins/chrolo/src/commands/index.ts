@@ -32,7 +32,7 @@ export function registerChroloCommands(): Array<() => void> {
                 const s = getStorage();
                 const lines = [
                     "**Chrolo (Revenge Edition)**",
-                    `Master: \`${s.masterEnabled ? "ON" : "OFF"}\` | AFK: \`${s.afk.isOn ? "ON" : "OFF"}\` | RPC: \`${s.rpc.enabled ? "ON" : "OFF"}\` | AI Global: \`${s.ai.global ? "ON" : "OFF"}\``,
+                    `Master: \`${s.masterEnabled ? "ON" : "OFF"}\` | AFK: \`${s.afk.isOn ? "ON" : "OFF"}\` | RPC: \`${s.rpc.enabled ? "ON" : "OFF"}\` | AI DM: \`${s.ai.dmMode}\` | AI SRV: \`${s.ai.serverMode}\``,
                     "",
                     "**Slash Commands:**",
                     "`/chrolo-calc` `/chrolo-currency` `/chrolo-ip` `/chrolo-ai` `/chrolo-img`",
@@ -185,6 +185,7 @@ export function registerChroloCommands(): Array<() => void> {
                         sendEphemeral(ctx.channel.id, "AI auto-reply **disabled** for this channel.");
                     } else {
                         s.ai.enabledChannels.push(ctx.channel.id);
+                        if (s.ai.serverMode === "off") s.ai.serverMode = "selected";
                         sendEphemeral(ctx.channel.id, "AI auto-reply **enabled** for this channel (on mention).");
                     }
                     if (!prompt) return;

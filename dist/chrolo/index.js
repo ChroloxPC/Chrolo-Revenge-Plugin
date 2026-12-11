@@ -149,6 +149,9 @@ function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }const DEFAULT_AI = {
     global: false,
+    dmMode: "off",
+    groupDmMode: "off",
+    serverMode: "off",
     enabledServers: [],
     enabledChannels: [],
     dmUsers: [],
@@ -217,9 +220,11 @@ function initStorage() {
         logs: [],
         ...(plugin.storage.afk || {}),
     };
+    const needsScopeMigration = !plugin.storage.ai || plugin.storage.ai.dmMode === undefined;
     plugin.storage.ai = {
         ...DEFAULT_AI,
         ...(plugin.storage.ai || {}),
+        ...(needsScopeMigration ? { global: false } : {}),
     };
     plugin.storage.rpc = {
         enabled: false,
@@ -1237,24 +1242,43 @@ async function handleAiMessage(message, channel) {
         return;
     if (content && cfg.bannedWords.some((w) => w && content.toLowerCase().includes(w.toLowerCase())))
         return;
-    const isMentioned = Array.isArray(message.mentions) && message.mentions.some((u) => u?.id === selfId);
-    const isDm = !guildId && channel?.type === 1;
+    const isMentioned = (Array.isArray(message.mentions) && message.mentions.some((u) => u?.id === selfId)) ||
+        message.referenced_message?.author?.id === selfId;
     const isGroupDm = !guildId && channel?.type === 3;
+    const isDm = !guildId && !isGroupDm;
     let shouldReply = false;
-    if (cfg.freeWillChannels.includes(channelId))
+    if (cfg.freeWillChannels.includes(channelId)) {
         shouldReply = true;
-    else if (cfg.global)
-        shouldReply = true;
-    else if (guildId && cfg.enabledServers.includes(guildId) && isMentioned)
-        shouldReply = true;
-    else if (cfg.enabledChannels.includes(channelId) && isMentioned)
-        shouldReply = true;
-    else if (isDm && cfg.dmUsers.includes(authorId))
-        shouldReply = true;
-    else if (isGroupDm && cfg.enabledGroups.includes(channelId))
-        shouldReply = true;
-    else if (isGroupDm && cfg.enabledGroupsMention.includes(channelId) && isMentioned)
-        shouldReply = true;
+    }
+    else if (isDm) {
+        if (cfg.dmMode === "all")
+            shouldReply = true;
+        else if (cfg.dmMode === "selected" && cfg.dmUsers.includes(authorId))
+            shouldReply = true;
+        else if (cfg.dmMode === "off" && cfg.global)
+            shouldReply = true;
+    }
+    else if (isGroupDm) {
+        if (cfg.groupDmMode === "all")
+            shouldReply = true;
+        else if (cfg.groupDmMode === "mention" && isMentioned)
+            shouldReply = true;
+        else if (cfg.enabledGroups.includes(channelId))
+            shouldReply = true;
+        else if (cfg.enabledGroupsMention.includes(channelId) && isMentioned)
+            shouldReply = true;
+    }
+    else if (guildId) {
+        if (cfg.serverMode === "all")
+            shouldReply = true;
+        else if (cfg.serverMode === "mention" && isMentioned)
+            shouldReply = true;
+        else if (cfg.serverMode === "selected") {
+            if ((cfg.enabledServers.includes(guildId) || cfg.enabledChannels.includes(channelId)) && isMentioned) {
+                shouldReply = true;
+            }
+        }
+    }
     if (!shouldReply)
         return;
     const promptText = content || "Describe this image.";
@@ -2526,7 +2550,7 @@ function registerChroloCommands() {
             const s = getStorage();
             const lines = [
                 "**Chrolo (Revenge Edition)**",
-                `Master: \`${s.masterEnabled ? "ON" : "OFF"}\` | AFK: \`${s.afk.isOn ? "ON" : "OFF"}\` | RPC: \`${s.rpc.enabled ? "ON" : "OFF"}\` | AI Global: \`${s.ai.global ? "ON" : "OFF"}\``,
+                `Master: \`${s.masterEnabled ? "ON" : "OFF"}\` | AFK: \`${s.afk.isOn ? "ON" : "OFF"}\` | RPC: \`${s.rpc.enabled ? "ON" : "OFF"}\` | AI DM: \`${s.ai.dmMode}\` | AI SRV: \`${s.ai.serverMode}\``,
                 "",
                 "**Slash Commands:**",
                 "`/chrolo-calc` `/chrolo-currency` `/chrolo-ip` `/chrolo-ai` `/chrolo-img`",
@@ -2668,6 +2692,8 @@ function registerChroloCommands() {
                 }
                 else {
                     s.ai.enabledChannels.push(ctx.channel.id);
+                    if (s.ai.serverMode === "off")
+                        s.ai.serverMode = "selected";
                     sendEphemeral(ctx.channel.id, "AI auto-reply **enabled** for this channel (on mention).");
                 }
                 if (!prompt)
@@ -3289,7 +3315,8 @@ function Settings() {
             common.React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 12 } },
                 common.React.createElement(StatusPill, { label: `AFK: ${s.afk.isOn ? "ON" : "OFF"}`, active: s.afk.isOn }),
                 common.React.createElement(StatusPill, { label: `RPC: ${s.rpc.enabled ? "ON" : "OFF"}`, active: s.rpc.enabled }),
-                common.React.createElement(StatusPill, { label: `AI: ${s.ai.global ? "GLOBAL" : "SCOPED"}`, active: s.ai.global }))),
+                common.React.createElement(StatusPill, { label: `AI DM: ${s.ai.dmMode.toUpperCase()}`, active: s.ai.dmMode !== "off" }),
+                common.React.createElement(StatusPill, { label: `AI SRV: ${s.ai.serverMode.toUpperCase()}`, active: s.ai.serverMode !== "off" }))),
         common.React.createElement(ScrollView, { horizontal: true, showsHorizontalScrollIndicator: false, contentContainerStyle: { paddingHorizontal: 12, paddingBottom: 12, gap: 8 } }, TABS.map((t) => {
             const active = tab === t.key;
             return (common.React.createElement(TouchableOpacity, { key: t.key, activeOpacity: 0.8, onPress: () => setTab(t.key), style: {
@@ -3690,11 +3717,41 @@ function Settings() {
                     common.React.createElement(FieldInput, { label: "Batch Window (seconds)", value: String(s.ai.batchWindowSec || 4), keyboardType: "numeric", onChange: (v) => {
                             s.ai.batchWindowSec = parseInt(v, 10) || 4;
                         } })))),
-            common.React.createElement(SectionCard, { title: "AI Persona & Behavior", accent: "#A855F7" },
-                common.React.createElement(ToggleRow, { label: "Global AI Mode", subLabel: "Reply to incoming messages everywhere.", value: s.ai.global, accent: "#A855F7", onValueChange: (v) => {
-                        s.ai.global = v;
+            common.React.createElement(SectionCard, { title: "Where AI Replies (DMs & Servers)", subtitle: "Configure Direct Messages, Group DMs, and Servers separately.", accent: "#A855F7" },
+                common.React.createElement(ChipRow, { label: "Direct Messages (DMs)", options: [
+                        { value: "off", label: "Off" },
+                        { value: "all", label: "All DMs" },
+                        { value: "selected", label: "DM User IDs Only" },
+                    ], selected: s.ai.dmMode, onSelect: (val) => {
+                        s.ai.dmMode = val;
+                        s.ai.global = false;
                         forceUpdate();
                     } }),
+                common.React.createElement(ChipRow, { label: "Group DMs", options: [
+                        { value: "off", label: "Off" },
+                        { value: "mention", label: "When Mentioned" },
+                        { value: "all", label: "All Messages" },
+                    ], selected: s.ai.groupDmMode, onSelect: (val) => {
+                        s.ai.groupDmMode = val;
+                        s.ai.global = false;
+                        forceUpdate();
+                    } }),
+                common.React.createElement(ChipRow, { label: "Servers", options: [
+                        { value: "off", label: "Off" },
+                        { value: "mention", label: "When Mentioned" },
+                        { value: "selected", label: "Selected IDs (Mention)" },
+                        { value: "all", label: "All Messages" },
+                    ], selected: s.ai.serverMode, onSelect: (val) => {
+                        s.ai.serverMode = val;
+                        s.ai.global = false;
+                        forceUpdate();
+                    } }),
+                s.ai.global && (common.React.createElement(ActionButton, { title: "Disable Legacy Global Mode (Stop Replying Everywhere)", color: COLORS.danger, onPress: () => {
+                        s.ai.global = false;
+                        forceUpdate();
+                        toasts.showToast("Legacy Global AI disabled");
+                    } }))),
+            common.React.createElement(SectionCard, { title: "AI Persona & Behavior", accent: "#A855F7" },
                 common.React.createElement(ToggleRow, { label: "Disable Reply Ping", subLabel: "Send AI responses without replying/pinging the user.", value: s.ai.disablePing, onValueChange: (v) => {
                         s.ai.disablePing = v;
                         forceUpdate();

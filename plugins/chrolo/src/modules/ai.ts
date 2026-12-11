@@ -824,18 +824,34 @@ export async function handleAiMessage(message: any, channel: any): Promise<void>
     if (cfg.blockedUsers.includes(authorId)) return;
     if (content && cfg.bannedWords.some((w) => w && content.toLowerCase().includes(w.toLowerCase()))) return;
 
-    const isMentioned = Array.isArray(message.mentions) && message.mentions.some((u: any) => u?.id === selfId);
-    const isDm = !guildId && channel?.type === 1;
+    const isMentioned =
+        (Array.isArray(message.mentions) && message.mentions.some((u: any) => u?.id === selfId)) ||
+        message.referenced_message?.author?.id === selfId;
     const isGroupDm = !guildId && channel?.type === 3;
+    const isDm = !guildId && !isGroupDm;
 
     let shouldReply = false;
-    if (cfg.freeWillChannels.includes(channelId)) shouldReply = true;
-    else if (cfg.global) shouldReply = true;
-    else if (guildId && cfg.enabledServers.includes(guildId) && isMentioned) shouldReply = true;
-    else if (cfg.enabledChannels.includes(channelId) && isMentioned) shouldReply = true;
-    else if (isDm && cfg.dmUsers.includes(authorId)) shouldReply = true;
-    else if (isGroupDm && cfg.enabledGroups.includes(channelId)) shouldReply = true;
-    else if (isGroupDm && cfg.enabledGroupsMention.includes(channelId) && isMentioned) shouldReply = true;
+
+    if (cfg.freeWillChannels.includes(channelId)) {
+        shouldReply = true;
+    } else if (isDm) {
+        if (cfg.dmMode === "all") shouldReply = true;
+        else if (cfg.dmMode === "selected" && cfg.dmUsers.includes(authorId)) shouldReply = true;
+        else if (cfg.dmMode === "off" && cfg.global) shouldReply = true;
+    } else if (isGroupDm) {
+        if (cfg.groupDmMode === "all") shouldReply = true;
+        else if (cfg.groupDmMode === "mention" && isMentioned) shouldReply = true;
+        else if (cfg.enabledGroups.includes(channelId)) shouldReply = true;
+        else if (cfg.enabledGroupsMention.includes(channelId) && isMentioned) shouldReply = true;
+    } else if (guildId) {
+        if (cfg.serverMode === "all") shouldReply = true;
+        else if (cfg.serverMode === "mention" && isMentioned) shouldReply = true;
+        else if (cfg.serverMode === "selected") {
+            if ((cfg.enabledServers.includes(guildId) || cfg.enabledChannels.includes(channelId)) && isMentioned) {
+                shouldReply = true;
+            }
+        }
+    }
 
     if (!shouldReply) return;
 

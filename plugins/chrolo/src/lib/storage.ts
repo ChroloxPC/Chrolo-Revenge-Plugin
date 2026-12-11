@@ -51,8 +51,15 @@ export type AiProviderId =
     | "ollama"
     | "custom";
 
+export type AiDmMode = "off" | "all" | "selected";
+export type AiGroupMode = "off" | "mention" | "all";
+export type AiServerMode = "off" | "mention" | "selected" | "all";
+
 export interface ChroloAiConfig {
     global: boolean;
+    dmMode: AiDmMode;
+    groupDmMode: AiGroupMode;
+    serverMode: AiServerMode;
     enabledServers: string[];
     enabledChannels: string[];
     dmUsers: string[];
@@ -165,6 +172,9 @@ export interface ChroloStorage {
 
 const DEFAULT_AI: ChroloAiConfig = {
     global: false,
+    dmMode: "off",
+    groupDmMode: "off",
+    serverMode: "off",
     enabledServers: [] as string[],
     enabledChannels: [] as string[],
     dmUsers: [] as string[],
@@ -233,9 +243,11 @@ export function initStorage(): ChroloStorage {
         ...(storage.afk || {}),
     };
 
+    const needsScopeMigration = !storage.ai || storage.ai.dmMode === undefined;
     storage.ai = {
         ...DEFAULT_AI,
         ...(storage.ai || {}),
+        ...(needsScopeMigration ? { global: false } : {}),
     };
 
     storage.rpc = {

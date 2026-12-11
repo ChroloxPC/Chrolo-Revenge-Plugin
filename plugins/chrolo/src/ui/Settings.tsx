@@ -441,7 +441,14 @@ export default function Settings() {
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 12 }}>
                     <StatusPill label={`AFK: ${s.afk.isOn ? "ON" : "OFF"}`} active={s.afk.isOn} />
                     <StatusPill label={`RPC: ${s.rpc.enabled ? "ON" : "OFF"}`} active={s.rpc.enabled} />
-                    <StatusPill label={`AI: ${s.ai.global ? "GLOBAL" : "SCOPED"}`} active={s.ai.global} />
+                    <StatusPill
+                        label={`AI DM: ${s.ai.dmMode.toUpperCase()}`}
+                        active={s.ai.dmMode !== "off"}
+                    />
+                    <StatusPill
+                        label={`AI SRV: ${s.ai.serverMode.toUpperCase()}`}
+                        active={s.ai.serverMode !== "off"}
+                    />
                 </View>
             </View>
 
@@ -1295,17 +1302,68 @@ export default function Settings() {
                         )}
                     </SectionCard>
 
-                    <SectionCard title="AI Persona & Behavior" accent="#A855F7">
-                        <ToggleRow
-                            label="Global AI Mode"
-                            subLabel="Reply to incoming messages everywhere."
-                            value={s.ai.global}
-                            accent="#A855F7"
-                            onValueChange={(v) => {
-                                s.ai.global = v;
+                    <SectionCard
+                        title="Where AI Replies (DMs & Servers)"
+                        subtitle="Configure Direct Messages, Group DMs, and Servers separately."
+                        accent="#A855F7"
+                    >
+                        <ChipRow
+                            label="Direct Messages (DMs)"
+                            options={[
+                                { value: "off", label: "Off" },
+                                { value: "all", label: "All DMs" },
+                                { value: "selected", label: "DM User IDs Only" },
+                            ]}
+                            selected={s.ai.dmMode}
+                            onSelect={(val) => {
+                                s.ai.dmMode = val;
+                                s.ai.global = false;
                                 forceUpdate();
                             }}
                         />
+                        <ChipRow
+                            label="Group DMs"
+                            options={[
+                                { value: "off", label: "Off" },
+                                { value: "mention", label: "When Mentioned" },
+                                { value: "all", label: "All Messages" },
+                            ]}
+                            selected={s.ai.groupDmMode}
+                            onSelect={(val) => {
+                                s.ai.groupDmMode = val;
+                                s.ai.global = false;
+                                forceUpdate();
+                            }}
+                        />
+                        <ChipRow
+                            label="Servers"
+                            options={[
+                                { value: "off", label: "Off" },
+                                { value: "mention", label: "When Mentioned" },
+                                { value: "selected", label: "Selected IDs (Mention)" },
+                                { value: "all", label: "All Messages" },
+                            ]}
+                            selected={s.ai.serverMode}
+                            onSelect={(val) => {
+                                s.ai.serverMode = val;
+                                s.ai.global = false;
+                                forceUpdate();
+                            }}
+                        />
+                        {s.ai.global && (
+                            <ActionButton
+                                title="Disable Legacy Global Mode (Stop Replying Everywhere)"
+                                color={COLORS.danger}
+                                onPress={() => {
+                                    s.ai.global = false;
+                                    forceUpdate();
+                                    showToast("Legacy Global AI disabled");
+                                }}
+                            />
+                        )}
+                    </SectionCard>
+
+                    <SectionCard title="AI Persona & Behavior" accent="#A855F7">
                         <ToggleRow
                             label="Disable Reply Ping"
                             subLabel="Send AI responses without replying/pinging the user."
