@@ -214,21 +214,43 @@ export function registerChroloCommands(): Array<() => void> {
     unreg.push(
         registerCommand({
             name: "chrolo-rpc",
-            description: "Control Chrolo Rich Presence or Game Spoofing",
+            description: "Control Chrolo Rich Presence, PlayStation/Crunchyroll spoof & Game Spoofing",
             options: [
                 { name: "enabled", description: "Enable or disable RPC", type: 5, required: true },
+                { name: "spoof", description: "App spoof: playstation | crunchyroll | none", type: 3, required: false },
                 { name: "game", description: "Game spoof key (e.g. minecraft, valorant, cs2, none)", type: 3, required: false },
+                { name: "type", description: "Activity type: playing | streaming | listening | watching | competing", type: 3, required: false },
                 { name: "name", description: "Custom activity name", type: 3, required: false },
                 { name: "details", description: "Custom details line", type: 3, required: false },
+                { name: "state", description: "Custom state line", type: 3, required: false },
             ],
-            execute: (args, ctx) => {
+            execute: async (args, ctx) => {
                 const enabled = Boolean(getArg<boolean>(args, "enabled"));
+                const spoof = getArg<string>(args, "spoof");
                 const game = getArg<string>(args, "game");
+                const typeStr = getArg<string>(args, "type");
                 const name = getArg<string>(args, "name");
                 const details = getArg<string>(args, "details");
+                const state = getArg<string>(args, "state");
 
                 const { rpc } = getStorage();
                 rpc.enabled = enabled;
+
+                if (spoof !== undefined) {
+                    const sk = spoof.toLowerCase();
+                    if (sk === "playstation" || sk === "ps5") {
+                        rpc.spoofEnabled = true;
+                        rpc.spoofType = "playstation";
+                        rpc.platform = "ps5";
+                    } else if (sk === "crunchyroll") {
+                        rpc.spoofEnabled = true;
+                        rpc.spoofType = "crunchyroll";
+                    } else {
+                        rpc.spoofEnabled = false;
+                        rpc.spoofType = "none";
+                    }
+                }
+
                 if (game !== undefined) {
                     const key = game.toLowerCase();
                     if (key === "none" || key === "off") {
@@ -237,18 +259,36 @@ export function registerChroloCommands(): Array<() => void> {
                     } else if (SPOOF_GAMES[key]) {
                         rpc.gameSpoofing = true;
                         rpc.selectedGame = key;
+                        rpc.epochGameTimestamp = Date.now();
                     }
                 }
+
+                if (typeStr !== undefined) {
+                    const map: Record<string, number> = {
+                        playing: 0,
+                        streaming: 1,
+                        listening: 2,
+                        watching: 3,
+                        competing: 5,
+                    };
+                    if (map[typeStr.toLowerCase()] !== undefined) {
+                        rpc.type = map[typeStr.toLowerCase()];
+                    }
+                }
+
                 if (name !== undefined) rpc.name = name;
                 if (details !== undefined) rpc.details = details;
+                if (state !== undefined) rpc.state = state;
 
                 if (enabled) {
                     startRpcLoop();
-                    applyRpc();
-                    sendEphemeral(
-                        ctx.channel.id,
-                        `RPC **enabled** (${rpc.gameSpoofing ? `Spoofing ${rpc.selectedGame}` : rpc.name}).`
-                    );
+                    await applyRpc();
+                    const modeLabel = rpc.gameSpoofing
+                        ? `Game: ${rpc.selectedGame}`
+                        : rpc.spoofEnabled && rpc.spoofType !== "none"
+                          ? `${rpc.name} (${rpc.spoofType})`
+                          : rpc.name;
+                    sendEphemeral(ctx.channel.id, `RPC **enabled** — \`${modeLabel}\`.`);
                 } else {
                     stopRpcLoop();
                     clearRpc();

@@ -1,50 +1,334 @@
 import { React, ReactNative } from "@vendetta/metro/common";
 import { useProxy } from "@vendetta/storage";
-import { Forms, Codeblock } from "@vendetta/ui/components";
+import { Codeblock } from "@vendetta/ui/components";
 import { showToast } from "@vendetta/ui/toasts";
 import { getStorage } from "../lib/storage";
-import { applyRpc, clearRpc, SPOOF_GAMES, startRpcLoop, stopRpcLoop } from "../modules/rpc";
+import {
+    ACTIVITY_TYPES,
+    applyRpc,
+    clearRpc,
+    PLATFORM_TAGS,
+    SPOOF_APPS,
+    SPOOF_GAMES,
+    startRpcLoop,
+    stopRpcLoop,
+} from "../modules/rpc";
 import { questRunner } from "../modules/quests";
 import { serverCloner } from "../modules/cloner";
 import { syncSchedulers } from "../modules/automation";
 
-const { ScrollView, View, Text, TouchableOpacity } = ReactNative;
-const { FormSection, FormRow, FormSwitchRow, FormInput, FormDivider } = Forms;
+const { ScrollView, View, Text, TouchableOpacity, TextInput, Image, Animated } = ReactNative;
 
-type TabKey = "general" | "ai" | "rpc" | "tools" | "auto";
+type TabKey = "general" | "rpc" | "ai" | "tools" | "auto";
 
 const TABS: Array<{ key: TabKey; label: string }> = [
     { key: "general", label: "General" },
+    { key: "rpc", label: "RPC Studio" },
     { key: "ai", label: "AI" },
-    { key: "rpc", label: "RPC" },
-    { key: "tools", label: "Quests/Clone" },
+    { key: "tools", label: "Quests & Clone" },
     { key: "auto", label: "Automation" },
 ];
+
+const COLORS = {
+    cardBg: "#1E1F26",
+    cardBorder: "rgba(255,255,255,0.08)",
+    inputBg: "#14151A",
+    inputBorder: "rgba(255,255,255,0.12)",
+    accent: "#5865F2",
+    accentSoft: "rgba(88,101,242,0.18)",
+    green: "#23A55A",
+    danger: "#DA373C",
+    amber: "#F0B232",
+    text: "#F2F3F5",
+    muted: "#949BA4",
+};
+
+function SectionCard({
+    title,
+    accent = COLORS.accent,
+    subtitle,
+    children,
+}: {
+    title: string;
+    accent?: string;
+    subtitle?: string;
+    children?: any;
+}) {
+    return (
+        <View
+            style={{
+                backgroundColor: COLORS.cardBg,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: COLORS.cardBorder,
+                marginHorizontal: 12,
+                marginBottom: 12,
+                padding: 14,
+            }}
+        >
+            <View style={{ flexDirection: "row", alignItems: "center", marginBottom: subtitle ? 4 : 10 }}>
+                <View
+                    style={{
+                        width: 4,
+                        height: 16,
+                        borderRadius: 2,
+                        backgroundColor: accent,
+                        marginRight: 8,
+                    }}
+                />
+                <Text style={{ color: COLORS.text, fontWeight: "700", fontSize: 15 }}>{title}</Text>
+            </View>
+            {subtitle ? (
+                <Text style={{ color: COLORS.muted, fontSize: 12, marginBottom: 10 }}>{subtitle}</Text>
+            ) : null}
+            {children}
+        </View>
+    );
+}
+
+function ToggleRow({
+    label,
+    subLabel,
+    value,
+    onValueChange,
+    accent = COLORS.accent,
+}: {
+    label: string;
+    subLabel?: string;
+    value: boolean;
+    onValueChange: (next: boolean) => void;
+    accent?: string;
+}) {
+    const [checked, setChecked] = React.useState(Boolean(value));
+    const anim = React.useRef(new Animated.Value(value ? 1 : 0)).current;
+
+    React.useEffect(() => {
+        const next = Boolean(value);
+        setChecked(next);
+        Animated.timing(anim, {
+            toValue: next ? 1 : 0,
+            duration: 160,
+            useNativeDriver: false,
+        }).start();
+    }, [value]);
+
+    const handlePress = () => {
+        const next = !checked;
+        setChecked(next);
+        Animated.timing(anim, {
+            toValue: next ? 1 : 0,
+            duration: 160,
+            useNativeDriver: false,
+        }).start();
+        onValueChange(next);
+    };
+
+    const translateX = anim.interpolate({
+        inputRange: [0, 1],
+        outputRange: [2, 22],
+    });
+    const trackBg = anim.interpolate({
+        inputRange: [0, 1],
+        outputRange: ["#4E5058", accent],
+    });
+
+    return (
+        <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={handlePress}
+            style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                paddingVertical: 10,
+                borderBottomWidth: 1,
+                borderBottomColor: "rgba(255,255,255,0.05)",
+            }}
+        >
+            <View style={{ flex: 1, paddingRight: 12 }}>
+                <Text style={{ color: COLORS.text, fontSize: 14, fontWeight: "600" }}>{label}</Text>
+                {subLabel ? (
+                    <Text style={{ color: COLORS.muted, fontSize: 12, marginTop: 2 }}>{subLabel}</Text>
+                ) : null}
+            </View>
+            <Animated.View
+                style={{
+                    width: 46,
+                    height: 26,
+                    borderRadius: 13,
+                    backgroundColor: trackBg,
+                    justifyContent: "center",
+                }}
+            >
+                <Animated.View
+                    style={{
+                        width: 22,
+                        height: 22,
+                        borderRadius: 11,
+                        backgroundColor: "#FFFFFF",
+                        transform: [{ translateX }],
+                    }}
+                />
+            </Animated.View>
+        </TouchableOpacity>
+    );
+}
+
+function FieldInput({
+    label,
+    value,
+    placeholder,
+    onChange,
+    keyboardType = "default",
+    multiline = false,
+}: {
+    label: string;
+    value: string;
+    placeholder?: string;
+    onChange: (text: string) => void;
+    keyboardType?: "default" | "numeric";
+    multiline?: boolean;
+}) {
+    return (
+        <View style={{ marginBottom: 10 }}>
+            <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "600", marginBottom: 5 }}>{label}</Text>
+            <TextInput
+                value={value ?? ""}
+                placeholder={placeholder || ""}
+                placeholderTextColor="#5C606B"
+                keyboardType={keyboardType}
+                multiline={multiline}
+                onChangeText={onChange}
+                style={{
+                    backgroundColor: COLORS.inputBg,
+                    color: COLORS.text,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    borderColor: COLORS.inputBorder,
+                    paddingHorizontal: 12,
+                    paddingVertical: multiline ? 10 : 8,
+                    fontSize: 14,
+                    minHeight: multiline ? 68 : 40,
+                }}
+            />
+        </View>
+    );
+}
+
+function ChipRow({
+    label,
+    options,
+    selected,
+    onSelect,
+}: {
+    label?: string;
+    options: Array<{ value: any; label: string }>;
+    selected: any;
+    onSelect: (val: any) => void;
+}) {
+    return (
+        <View style={{ marginBottom: 10 }}>
+            {label ? (
+                <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "600", marginBottom: 6 }}>{label}</Text>
+            ) : null}
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                {options.map((opt) => {
+                    const active = selected === opt.value;
+                    return (
+                        <TouchableOpacity
+                            key={String(opt.value)}
+                            onPress={() => onSelect(opt.value)}
+                            style={{
+                                paddingHorizontal: 12,
+                                paddingVertical: 6,
+                                borderRadius: 16,
+                                backgroundColor: active ? COLORS.accent : COLORS.inputBg,
+                                borderWidth: 1,
+                                borderColor: active ? COLORS.accent : COLORS.inputBorder,
+                            }}
+                        >
+                            <Text style={{ color: active ? "#FFFFFF" : COLORS.muted, fontSize: 12, fontWeight: "700" }}>
+                                {opt.label}
+                            </Text>
+                        </TouchableOpacity>
+                    );
+                })}
+            </View>
+        </View>
+    );
+}
 
 function ActionButton({
     title,
     onPress,
-    danger = false,
+    color = COLORS.accent,
 }: {
     title: string;
     onPress: () => void;
-    danger?: boolean;
+    color?: string;
+}) {
+    return (
+        <TouchableOpacity
+            activeOpacity={0.8}
+            onPress={onPress}
+            style={{
+                backgroundColor: color,
+                paddingVertical: 11,
+                paddingHorizontal: 14,
+                borderRadius: 10,
+                alignItems: "center",
+                marginTop: 6,
+            }}
+        >
+            <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 14 }}>{title}</Text>
+        </TouchableOpacity>
+    );
+}
+
+function ListItemRow({
+    title,
+    subtitle,
+    onPress,
+}: {
+    title: string;
+    subtitle?: string;
+    onPress: () => void;
 }) {
     return (
         <TouchableOpacity
             onPress={onPress}
             style={{
-                backgroundColor: danger ? "#DA373C" : "#5865F2",
-                paddingVertical: 10,
-                paddingHorizontal: 14,
-                borderRadius: 8,
-                alignItems: "center",
-                marginHorizontal: 16,
-                marginVertical: 6,
+                backgroundColor: COLORS.inputBg,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: COLORS.cardBorder,
+                paddingHorizontal: 12,
+                paddingVertical: 9,
+                marginTop: 6,
             }}
         >
-            <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 14 }}>{title}</Text>
+            <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "600" }}>{title}</Text>
+            {subtitle ? <Text style={{ color: COLORS.muted, fontSize: 11, marginTop: 2 }}>{subtitle}</Text> : null}
         </TouchableOpacity>
+    );
+}
+
+function StatusPill({ label, active }: { label: string; active: boolean }) {
+    return (
+        <View
+            style={{
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+                borderRadius: 12,
+                backgroundColor: active ? "rgba(35,165,90,0.22)" : "rgba(255,255,255,0.08)",
+                borderWidth: 1,
+                borderColor: active ? COLORS.green : "rgba(255,255,255,0.1)",
+            }}
+        >
+            <Text style={{ color: active ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "700" }}>
+                {label}
+            </Text>
+        </View>
     );
 }
 
@@ -60,7 +344,7 @@ export default function Settings() {
     const [tab, setTab] = React.useState<TabKey>("general");
     const [, forceUpdate] = React.useReducer((x: number) => x + 1, 0);
 
-    // Tools inputs
+    // Cloner local state
     const [cloneSrc, setCloneSrc] = React.useState("");
     const [cloneDst, setCloneDst] = React.useState("");
     const [cloneDelCh, setCloneDelCh] = React.useState(true);
@@ -68,7 +352,7 @@ export default function Settings() {
     const [cloneEmojis, setCloneEmojis] = React.useState(false);
     const [cloneInfo, setCloneInfo] = React.useState(false);
 
-    // Automation inputs
+    // Automation local state
     const [clipKey, setClipKey] = React.useState("");
     const [clipVal, setClipVal] = React.useState("");
     const [reactTrigger, setReactTrigger] = React.useState("");
@@ -92,484 +376,793 @@ export default function Settings() {
         };
     }, []);
 
+    const rpcSummary = !s.rpc.enabled
+        ? "RPC is currently off"
+        : s.rpc.gameSpoofing && SPOOF_GAMES[s.rpc.selectedGame]
+          ? `Game Spoof: ${SPOOF_GAMES[s.rpc.selectedGame].name} (${(s.rpc.platform || "ps5").toUpperCase()})`
+          : s.rpc.spoofEnabled && s.rpc.spoofType !== "none"
+            ? `${s.rpc.name || "Chrolo"} • Spoofing ${s.rpc.spoofType.toUpperCase()}`
+            : `${ACTIVITY_TYPES.find((t) => t.value === s.rpc.type)?.label || "Playing"} ${s.rpc.name || "Chrolo"}`;
+
     return (
-        <ScrollView style={{ flex: 1 }}>
-            {/* Top Tab Strip */}
+        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 32 }}>
+            {/* Stylish Header Banner */}
             <View
                 style={{
-                    flexDirection: "row",
-                    flexWrap: "wrap",
-                    paddingHorizontal: 10,
-                    paddingVertical: 10,
-                    gap: 6,
+                    margin: 12,
+                    padding: 16,
+                    borderRadius: 16,
+                    backgroundColor: "#171A29",
+                    borderWidth: 1,
+                    borderColor: "rgba(88,101,242,0.45)",
                 }}
+            >
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                    <View>
+                        <Text style={{ color: "#FFFFFF", fontSize: 20, fontWeight: "800", letterSpacing: 0.4 }}>
+                            CHROLO
+                        </Text>
+                        <Text style={{ color: COLORS.muted, fontSize: 12, marginTop: 2 }}>
+                            Revenge Command & Automation Suite
+                        </Text>
+                    </View>
+                    <StatusPill label={s.masterEnabled ? "ACTIVE" : "PAUSED"} active={s.masterEnabled} />
+                </View>
+
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 12 }}>
+                    <StatusPill label={`AFK: ${s.afk.isOn ? "ON" : "OFF"}`} active={s.afk.isOn} />
+                    <StatusPill label={`RPC: ${s.rpc.enabled ? "ON" : "OFF"}`} active={s.rpc.enabled} />
+                    <StatusPill label={`AI: ${s.ai.global ? "GLOBAL" : "SCOPED"}`} active={s.ai.global} />
+                </View>
+            </View>
+
+            {/* Horizontal Pill Tabs */}
+            <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 12, gap: 8 }}
             >
                 {TABS.map((t) => {
                     const active = tab === t.key;
                     return (
                         <TouchableOpacity
                             key={t.key}
+                            activeOpacity={0.8}
                             onPress={() => setTab(t.key)}
                             style={{
-                                paddingHorizontal: 12,
-                                paddingVertical: 7,
-                                borderRadius: 16,
-                                backgroundColor: active ? "#5865F2" : "rgba(128,128,128,0.22)",
+                                paddingHorizontal: 15,
+                                paddingVertical: 8,
+                                borderRadius: 20,
+                                backgroundColor: active ? COLORS.accent : COLORS.cardBg,
+                                borderWidth: 1,
+                                borderColor: active ? COLORS.accent : COLORS.cardBorder,
                             }}
                         >
-                            <Text style={{ color: "#FFFFFF", fontWeight: active ? "700" : "500", fontSize: 12 }}>
+                            <Text style={{ color: active ? "#FFFFFF" : COLORS.muted, fontWeight: "700", fontSize: 13 }}>
                                 {t.label}
                             </Text>
                         </TouchableOpacity>
                     );
                 })}
-            </View>
+            </ScrollView>
 
             {tab === "general" && (
                 <>
-                    <FormSection title="Core">
-                        <FormSwitchRow
+                    <SectionCard title="Core Controls">
+                        <ToggleRow
                             label="Enable Chrolo"
                             subLabel="Master switch for chat handlers, AFK, AI, and automations."
                             value={s.masterEnabled}
-                            onValueChange={(v: boolean) => {
+                            onValueChange={(v) => {
                                 s.masterEnabled = v;
+                                forceUpdate();
                             }}
                         />
-                        <FormSwitchRow
+                        <ToggleRow
                             label="Self-Only Chat Triggers"
-                            subLabel="Only your own messages can trigger utilities (calc, currency, IP, IG/YT)."
+                            subLabel="Only your own messages can trigger chat utilities (calc, currency, IP, embeds)."
                             value={s.allowSelfOnly}
-                            onValueChange={(v: boolean) => {
+                            onValueChange={(v) => {
                                 s.allowSelfOnly = v;
+                                forceUpdate();
                             }}
                         />
-                        <FormSwitchRow
-                            label="Enable Legacy Prefix Commands"
-                            subLabel="Allows !ping, !say, and !<clipboard> in chat in addition to /chrolo-* slash commands."
+                        <ToggleRow
+                            label="Legacy Prefix Commands"
+                            subLabel="Allows !ping, !say, and !<clipboard> alongside /chrolo-* slash commands."
                             value={s.utilities.chatPrefixCommands}
-                            onValueChange={(v: boolean) => {
+                            onValueChange={(v) => {
                                 s.utilities.chatPrefixCommands = v;
+                                forceUpdate();
                             }}
                         />
-                        <FormInput
-                            title="Chat Prefix"
-                            value={s.prefix}
-                            placeholder="!"
-                            onChange={(v: string) => {
-                                s.prefix = v || "!";
-                            }}
-                        />
-                        {!s.allowSelfOnly && (
-                            <FormInput
-                                title="Allowed User IDs (comma separated)"
-                                value={s.allowedUsers.join(", ")}
-                                placeholder="123456789012345678"
-                                onChange={(v: string) => {
-                                    s.allowedUsers = parseCsvList(v);
+                        <View style={{ marginTop: 10 }}>
+                            <FieldInput
+                                label="Chat Prefix"
+                                value={s.prefix}
+                                placeholder="!"
+                                onChange={(v) => {
+                                    s.prefix = v || "!";
                                 }}
                             />
-                        )}
-                    </FormSection>
+                            {!s.allowSelfOnly && (
+                                <FieldInput
+                                    label="Allowed User IDs (comma separated)"
+                                    value={s.allowedUsers.join(", ")}
+                                    placeholder="123456789012345678"
+                                    onChange={(v) => {
+                                        s.allowedUsers = parseCsvList(v);
+                                    }}
+                                />
+                            )}
+                        </View>
+                    </SectionCard>
 
-                    <FormSection title="Chat Utilities">
-                        <FormSwitchRow
+                    <SectionCard title="Chat Utilities" accent="#00A8FC">
+                        <ToggleRow
                             label="Auto Calculator"
-                            subLabel="Evaluate math expressions like 25*(4+2) sent in chat."
+                            subLabel="Evaluates math expressions like 25*(4+2) in chat."
                             value={s.utilities.calculator}
-                            onValueChange={(v: boolean) => {
+                            onValueChange={(v) => {
                                 s.utilities.calculator = v;
+                                forceUpdate();
                             }}
                         />
-                        <FormSwitchRow
+                        <ToggleRow
                             label="Currency Converter"
-                            subLabel="Convert phrases like '10 usd to inr' or '0.5 btc in usd'."
+                            subLabel="Converts phrases like '10 usd to inr' or '0.5 btc in usd'."
                             value={s.utilities.currency}
-                            onValueChange={(v: boolean) => {
+                            onValueChange={(v) => {
                                 s.utilities.currency = v;
+                                forceUpdate();
                             }}
                         />
-                        <FormSwitchRow
+                        <ToggleRow
                             label="IP Lookup"
-                            subLabel="Reply to 'ip 1.1.1.1' with geolocation details."
+                            subLabel="Replies to 'ip 1.1.1.1' with geolocation details."
                             value={s.utilities.ip}
-                            onValueChange={(v: boolean) => {
+                            onValueChange={(v) => {
                                 s.utilities.ip = v;
+                                forceUpdate();
                             }}
                         />
-                        <FormSwitchRow
+                        <ToggleRow
                             label="Instagram Embed Fix"
-                            subLabel="Reply with kkinstagram.com links for Instagram posts/reels."
+                            subLabel="Replies with kkinstagram.com links for Instagram posts/reels."
                             value={s.utilities.igFix}
-                            onValueChange={(v: boolean) => {
+                            onValueChange={(v) => {
                                 s.utilities.igFix = v;
+                                forceUpdate();
                             }}
                         />
-                        <FormSwitchRow
+                        <ToggleRow
                             label="YouTube Embed Fix"
-                            subLabel="Reply with koutube.com links for YouTube URLs."
+                            subLabel="Replies with koutube.com links for YouTube URLs."
                             value={s.utilities.ytFix}
-                            onValueChange={(v: boolean) => {
+                            onValueChange={(v) => {
                                 s.utilities.ytFix = v;
+                                forceUpdate();
                             }}
                         />
-                    </FormSection>
+                    </SectionCard>
 
-                    <FormSection title="AFK Mode">
-                        <FormSwitchRow
+                    <SectionCard title="AFK Mode & Mention Logs" accent={COLORS.amber}>
+                        <ToggleRow
                             label="AFK Auto-Reply"
-                            subLabel="Automatically reply when mentioned or DMed (5 min cooldown per user)."
+                            subLabel="Auto-reply when mentioned or DMed (5 min cooldown per user)."
                             value={s.afk.isOn}
-                            onValueChange={(v: boolean) => {
+                            accent={COLORS.amber}
+                            onValueChange={(v) => {
                                 s.afk.isOn = v;
                                 if (v) s.afk.startTime = Date.now();
+                                forceUpdate();
                             }}
                         />
-                        <FormInput
-                            title="AFK Reason"
-                            value={s.afk.reason}
-                            placeholder="I'm currently AFK."
-                            onChange={(v: string) => {
-                                s.afk.reason = v;
-                            }}
-                        />
-                        <FormSwitchRow
+                        <ToggleRow
                             label="Log Mentions & DMs"
                             subLabel={`Stored logs: ${s.afk.logs.length}/50`}
                             value={s.afk.logsEnabled}
-                            onValueChange={(v: boolean) => {
+                            onValueChange={(v) => {
                                 s.afk.logsEnabled = v;
+                                forceUpdate();
                             }}
                         />
+                        <View style={{ marginTop: 10 }}>
+                            <FieldInput
+                                label="AFK Reason"
+                                value={s.afk.reason}
+                                placeholder="I'm currently AFK."
+                                onChange={(v) => {
+                                    s.afk.reason = v;
+                                }}
+                            />
+                        </View>
                         {s.afk.logs.length > 0 && (
                             <>
-                                <View style={{ paddingHorizontal: 16, paddingVertical: 6 }}>
-                                    <Codeblock>
-                                        {s.afk.logs
-                                            .slice(0, 8)
-                                            .map((l: any) => `[${l.time}] ${l.user} (${l.guild}/#${l.channel}): ${l.content}`)
-                                            .join("\n")}
-                                    </Codeblock>
-                                </View>
+                                <Codeblock>
+                                    {s.afk.logs
+                                        .slice(0, 8)
+                                        .map((l: any) => `[${l.time}] ${l.user} (${l.guild}/#${l.channel}): ${l.content}`)
+                                        .join("\n")}
+                                </Codeblock>
                                 <ActionButton
                                     title="Clear AFK Logs"
-                                    danger
+                                    color={COLORS.danger}
                                     onPress={() => {
                                         s.afk.logs = [];
+                                        forceUpdate();
                                         showToast("AFK logs cleared");
                                     }}
                                 />
                             </>
                         )}
-                    </FormSection>
-                </>
-            )}
-
-            {tab === "ai" && (
-                <>
-                    <FormSection title="AI Auto-Reply">
-                        <FormSwitchRow
-                            label="Global AI Mode"
-                            subLabel="Reply to incoming messages everywhere (use cautiously)."
-                            value={s.ai.global}
-                            onValueChange={(v: boolean) => {
-                                s.ai.global = v;
-                            }}
-                        />
-                        <FormSwitchRow
-                            label="Disable Reply Ping"
-                            subLabel="Send AI responses without replying/pinging the user."
-                            value={s.ai.disablePing}
-                            onValueChange={(v: boolean) => {
-                                s.ai.disablePing = v;
-                            }}
-                        />
-                        <FormInput
-                            title="AI Name"
-                            value={s.ai.aiName}
-                            onChange={(v: string) => {
-                                s.ai.aiName = v;
-                            }}
-                        />
-                        <FormInput
-                            title="Personality"
-                            value={s.ai.personality}
-                            onChange={(v: string) => {
-                                s.ai.personality = v;
-                            }}
-                        />
-                        <FormInput
-                            title="Backstory"
-                            value={s.ai.backstory}
-                            onChange={(v: string) => {
-                                s.ai.backstory = v;
-                            }}
-                        />
-                        <FormInput
-                            title="Rules"
-                            value={s.ai.rules}
-                            onChange={(v: string) => {
-                                s.ai.rules = v;
-                            }}
-                        />
-                    </FormSection>
-
-                    <FormSection title="Targeting (Comma-Separated IDs)">
-                        <FormInput
-                            title="Enabled Channels (Mention)"
-                            value={s.ai.enabledChannels.join(", ")}
-                            placeholder="Channel IDs..."
-                            onChange={(v: string) => {
-                                s.ai.enabledChannels = parseCsvList(v);
-                            }}
-                        />
-                        <FormInput
-                            title="Free-Will Channels (Always Reply)"
-                            value={s.ai.freeWillChannels.join(", ")}
-                            placeholder="Channel IDs..."
-                            onChange={(v: string) => {
-                                s.ai.freeWillChannels = parseCsvList(v);
-                            }}
-                        />
-                        <FormInput
-                            title="Enabled Servers (Mention)"
-                            value={s.ai.enabledServers.join(", ")}
-                            placeholder="Guild IDs..."
-                            onChange={(v: string) => {
-                                s.ai.enabledServers = parseCsvList(v);
-                            }}
-                        />
-                        <FormInput
-                            title="DM User IDs"
-                            value={s.ai.dmUsers.join(", ")}
-                            placeholder="User IDs..."
-                            onChange={(v: string) => {
-                                s.ai.dmUsers = parseCsvList(v);
-                            }}
-                        />
-                        <FormInput
-                            title="Blocked User IDs"
-                            value={s.ai.blockedUsers.join(", ")}
-                            placeholder="User IDs..."
-                            onChange={(v: string) => {
-                                s.ai.blockedUsers = parseCsvList(v);
-                            }}
-                        />
-                    </FormSection>
-
-                    <FormSection title="Providers & Keys">
-                        <FormInput
-                            title="Chat Completions Endpoint"
-                            value={s.ai.endpoint}
-                            onChange={(v: string) => {
-                                s.ai.endpoint = v;
-                            }}
-                        />
-                        <FormInput
-                            title="Chat Model"
-                            value={s.ai.model}
-                            onChange={(v: string) => {
-                                s.ai.model = v;
-                            }}
-                        />
-                        <FormInput
-                            title="Chat API Key (optional)"
-                            value={s.ai.apiKey}
-                            placeholder="Bearer token if required"
-                            onChange={(v: string) => {
-                                s.ai.apiKey = v;
-                            }}
-                        />
-                        <FormInput
-                            title="Nvidia SD3 API Key (/chrolo-img)"
-                            value={s.ai.nvidiaApiKey}
-                            placeholder="nvapi-..."
-                            onChange={(v: string) => {
-                                s.ai.nvidiaApiKey = v;
-                            }}
-                        />
-                        <ActionButton
-                            title="Clear AI Chat History"
-                            danger
-                            onPress={() => {
-                                s.ai.history = {};
-                                showToast("AI conversation history cleared");
-                            }}
-                        />
-                    </FormSection>
+                    </SectionCard>
                 </>
             )}
 
             {tab === "rpc" && (
                 <>
-                    <FormSection title="Rich Presence">
-                        <FormSwitchRow
-                            label="Enable Custom RPC"
-                            subLabel="Dispatches LOCAL_ACTIVITY_UPDATE inside Discord."
+                    <SectionCard title="Rich Presence Status" subtitle={rpcSummary} accent={COLORS.green}>
+                        <ToggleRow
+                            label="Enable RPC"
+                            subLabel="Broadcasts Rich Presence via Discord LOCAL_ACTIVITY_UPDATE."
                             value={s.rpc.enabled}
-                            onValueChange={(v: boolean) => {
+                            accent={COLORS.green}
+                            onValueChange={(v) => {
                                 s.rpc.enabled = v;
                                 if (v) startRpcLoop();
                                 else {
                                     stopRpcLoop();
                                     clearRpc();
                                 }
+                                forceUpdate();
                             }}
                         />
-                        <FormSwitchRow
-                            label="Game Spoofing Mode"
-                            subLabel={`Active game: ${s.rpc.selectedGame}`}
-                            value={s.rpc.gameSpoofing}
-                            onValueChange={(v: boolean) => {
-                                s.rpc.gameSpoofing = v;
-                                if (s.rpc.enabled) applyRpc();
+                        <View style={{ marginTop: 10 }}>
+                            <ChipRow
+                                label="Activity Type"
+                                options={ACTIVITY_TYPES}
+                                selected={s.rpc.type}
+                                onSelect={(val) => {
+                                    s.rpc.type = val;
+                                    forceUpdate();
+                                    if (s.rpc.enabled) void applyRpc();
+                                }}
+                            />
+                            <FieldInput
+                                label="Name (Top Line)"
+                                value={s.rpc.name}
+                                placeholder="Chrolo"
+                                onChange={(v) => {
+                                    s.rpc.name = v;
+                                }}
+                            />
+                            <FieldInput
+                                label="Application ID (Optional)"
+                                value={s.rpc.applicationId}
+                                placeholder="Leave empty for your user ID or spoof ID"
+                                onChange={(v) => {
+                                    s.rpc.applicationId = v;
+                                }}
+                            />
+                            <FieldInput
+                                label="Details (Second Line)"
+                                value={s.rpc.details}
+                                placeholder="Preparing for battle"
+                                onChange={(v) => {
+                                    s.rpc.details = v;
+                                }}
+                            />
+                            <FieldInput
+                                label="State (Third Line)"
+                                value={s.rpc.state}
+                                placeholder="Level 99"
+                                onChange={(v) => {
+                                    s.rpc.state = v;
+                                }}
+                            />
+                        </View>
+                    </SectionCard>
+
+                    <SectionCard
+                        title="Platform & App Spoofing"
+                        subtitle="Displays PlayStation 5 (PS5 tag) or Crunchyroll app badges on your RPC."
+                        accent="#0070D1"
+                    >
+                        <ToggleRow
+                            label="Enable App / Platform Spoofing"
+                            subLabel="Overrides Application ID & sets platform tag when PlayStation is chosen."
+                            value={s.rpc.spoofEnabled}
+                            accent="#0070D1"
+                            onValueChange={(v) => {
+                                s.rpc.spoofEnabled = v;
+                                if (v && s.rpc.spoofType === "none") {
+                                    s.rpc.spoofType = "playstation";
+                                    s.rpc.platform = "ps5";
+                                }
+                                forceUpdate();
+                                if (s.rpc.enabled) void applyRpc();
                             }}
                         />
-                        {s.rpc.gameSpoofing ? (
-                            <View style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
-                                {Object.entries(SPOOF_GAMES).map(([key, g]) => (
-                                    <FormRow
+
+                        <View style={{ flexDirection: "row", gap: 8, marginTop: 10, marginBottom: 12 }}>
+                            {(["playstation", "crunchyroll"] as const).map((key) => {
+                                const app = SPOOF_APPS[key];
+                                const active = s.rpc.spoofEnabled && s.rpc.spoofType === key;
+                                return (
+                                    <TouchableOpacity
                                         key={key}
-                                        label={g.name}
-                                        subLabel={s.rpc.selectedGame === key ? "Selected" : "Tap to select"}
+                                        activeOpacity={0.8}
                                         onPress={() => {
+                                            s.rpc.spoofEnabled = true;
+                                            s.rpc.spoofType = key;
+                                            if (key === "playstation") s.rpc.platform = "ps5";
+                                            else if (s.rpc.platform === "ps5") s.rpc.platform = "";
+                                            forceUpdate();
+                                            if (s.rpc.enabled) void applyRpc();
+                                            showToast(`Selected ${app.name}`);
+                                        }}
+                                        style={{
+                                            flex: 1,
+                                            alignItems: "center",
+                                            paddingVertical: 12,
+                                            paddingHorizontal: 8,
+                                            borderRadius: 12,
+                                            backgroundColor: active ? "rgba(0,112,209,0.22)" : COLORS.inputBg,
+                                            borderWidth: 1.5,
+                                            borderColor: active ? "#0070D1" : COLORS.inputBorder,
+                                        }}
+                                    >
+                                        <Image
+                                            source={{ uri: app.icon }}
+                                            style={{ width: 34, height: 34, borderRadius: 8, marginBottom: 6 }}
+                                        />
+                                        <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "700" }}>
+                                            {app.name}
+                                        </Text>
+                                        <Text style={{ color: COLORS.muted, fontSize: 10, marginTop: 2 }}>
+                                            {key === "playstation" ? "Adds PS5 Tag" : "App Override"}
+                                        </Text>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </View>
+
+                        <ChipRow
+                            label="Platform Tag (activity.platform)"
+                            options={PLATFORM_TAGS}
+                            selected={s.rpc.platform || ""}
+                            onSelect={(val) => {
+                                s.rpc.platform = val;
+                                forceUpdate();
+                                if (s.rpc.enabled) void applyRpc();
+                            }}
+                        />
+                    </SectionCard>
+
+                    <SectionCard
+                        title="Game Spoofing"
+                        subtitle="Overrides custom fields above with a native game presence + PS5 tag."
+                        accent="#FF6B81"
+                    >
+                        <ToggleRow
+                            label="Enable Game Spoofing"
+                            subLabel={
+                                s.rpc.gameSpoofing && SPOOF_GAMES[s.rpc.selectedGame]
+                                    ? `Active: ${SPOOF_GAMES[s.rpc.selectedGame].name}`
+                                    : "Select a game preset below"
+                            }
+                            value={s.rpc.gameSpoofing}
+                            accent="#FF6B81"
+                            onValueChange={(v) => {
+                                s.rpc.gameSpoofing = v;
+                                if (v) s.rpc.epochGameTimestamp = Date.now();
+                                forceUpdate();
+                                if (s.rpc.enabled) void applyRpc();
+                            }}
+                        />
+                        <View
+                            style={{
+                                flexDirection: "row",
+                                flexWrap: "wrap",
+                                gap: 8,
+                                marginTop: 10,
+                                opacity: s.rpc.gameSpoofing ? 1 : 0.65,
+                            }}
+                        >
+                            {Object.entries(SPOOF_GAMES).map(([key, g]) => {
+                                const active = s.rpc.selectedGame === key;
+                                return (
+                                    <TouchableOpacity
+                                        key={key}
+                                        activeOpacity={0.8}
+                                        onPress={() => {
+                                            s.rpc.gameSpoofing = true;
                                             s.rpc.selectedGame = key;
-                                            if (s.rpc.enabled) applyRpc();
-                                            showToast(`Selected ${g.name}`);
+                                            s.rpc.epochGameTimestamp = Date.now();
+                                            forceUpdate();
+                                            if (s.rpc.enabled) void applyRpc();
+                                            showToast(`Game Spoof: ${g.name}`);
+                                        }}
+                                        style={{
+                                            width: "48%",
+                                            flexDirection: "row",
+                                            alignItems: "center",
+                                            padding: 9,
+                                            borderRadius: 10,
+                                            backgroundColor: active ? "rgba(255,107,129,0.18)" : COLORS.inputBg,
+                                            borderWidth: 1.5,
+                                            borderColor: active ? "#FF6B81" : COLORS.inputBorder,
+                                        }}
+                                    >
+                                        <Image
+                                            source={{ uri: g.img }}
+                                            style={{ width: 28, height: 28, borderRadius: 6, marginRight: 8 }}
+                                        />
+                                        <View style={{ flex: 1 }}>
+                                            <Text
+                                                numberOfLines={1}
+                                                style={{ color: COLORS.text, fontSize: 12, fontWeight: "700" }}
+                                            >
+                                                {g.name}
+                                            </Text>
+                                            <Text style={{ color: COLORS.muted, fontSize: 10 }}>PS5</Text>
+                                        </View>
+                                    </TouchableOpacity>
+                                );
+                            })}
+                        </View>
+                    </SectionCard>
+
+                    <SectionCard title="Time & Progress Bar (Spotify Style)" accent="#1DB954">
+                        <ToggleRow
+                            label="Enable Progress Bar"
+                            subLabel="Shows elapsed / total duration progress bar on your activity."
+                            value={s.rpc.enableProgressBar}
+                            accent="#1DB954"
+                            onValueChange={(v) => {
+                                s.rpc.enableProgressBar = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <View style={{ marginTop: 10 }}>
+                            <FieldInput
+                                label="Start Elapsed Offset (0 = now)"
+                                value={String(s.rpc.startOffsetVal || "")}
+                                placeholder="e.g. 5"
+                                keyboardType="numeric"
+                                onChange={(v) => {
+                                    s.rpc.startOffsetVal = parseInt(v, 10) || 0;
+                                }}
+                            />
+                            <ChipRow
+                                label="Start Unit"
+                                options={[
+                                    { value: "minute", label: "Minutes" },
+                                    { value: "hour", label: "Hours" },
+                                    { value: "day", label: "Days" },
+                                ]}
+                                selected={s.rpc.startOffsetUnit}
+                                onSelect={(val) => {
+                                    s.rpc.startOffsetUnit = val;
+                                    forceUpdate();
+                                }}
+                            />
+                            {s.rpc.enableProgressBar && (
+                                <>
+                                    <FieldInput
+                                        label="Total Duration (End Time)"
+                                        value={String(s.rpc.endDurationVal || "")}
+                                        placeholder="e.g. 10"
+                                        keyboardType="numeric"
+                                        onChange={(v) => {
+                                            s.rpc.endDurationVal = parseInt(v, 10) || 0;
                                         }}
                                     />
-                                ))}
-                            </View>
-                        ) : (
-                            <>
-                                <FormInput
-                                    title="Activity Name"
-                                    value={s.rpc.name}
-                                    onChange={(v: string) => {
-                                        s.rpc.name = v;
-                                    }}
-                                />
-                                <FormInput
-                                    title="Application ID (optional)"
-                                    value={s.rpc.applicationId}
-                                    onChange={(v: string) => {
-                                        s.rpc.applicationId = v;
-                                    }}
-                                />
-                                <FormInput
-                                    title="Details"
-                                    value={s.rpc.details}
-                                    onChange={(v: string) => {
-                                        s.rpc.details = v;
-                                    }}
-                                />
-                                <FormInput
-                                    title="State"
-                                    value={s.rpc.state}
-                                    onChange={(v: string) => {
-                                        s.rpc.state = v;
-                                    }}
-                                />
-                                <FormInput
-                                    title="Large Image URL / Asset Key"
-                                    value={s.rpc.largeImage}
-                                    onChange={(v: string) => {
-                                        s.rpc.largeImage = v;
-                                    }}
-                                />
-                                <FormInput
-                                    title="Button 1 Label"
-                                    value={s.rpc.button1Text}
-                                    onChange={(v: string) => {
-                                        s.rpc.button1Text = v;
-                                    }}
-                                />
-                                <FormInput
-                                    title="Button 1 URL"
-                                    value={s.rpc.button1Url}
-                                    onChange={(v: string) => {
-                                        s.rpc.button1Url = v;
-                                    }}
-                                />
-                            </>
-                        )}
+                                    <ChipRow
+                                        label="Duration Unit"
+                                        options={[
+                                            { value: "minute", label: "Minutes" },
+                                            { value: "hour", label: "Hours" },
+                                            { value: "day", label: "Days" },
+                                        ]}
+                                        selected={s.rpc.endDurationUnit}
+                                        onSelect={(val) => {
+                                            s.rpc.endDurationUnit = val;
+                                            forceUpdate();
+                                        }}
+                                    />
+                                </>
+                            )}
+                        </View>
+                    </SectionCard>
+
+                    <SectionCard title="Images & Interactive Buttons">
+                        <FieldInput
+                            label="Large Image URL or Asset Key"
+                            value={s.rpc.largeImage}
+                            placeholder="https://..."
+                            onChange={(v) => {
+                                s.rpc.largeImage = v;
+                            }}
+                        />
+                        <FieldInput
+                            label="Large Image Tooltip"
+                            value={s.rpc.largeText}
+                            placeholder="Hover text for large image"
+                            onChange={(v) => {
+                                s.rpc.largeText = v;
+                            }}
+                        />
+                        <FieldInput
+                            label="Small Image URL or Asset Key"
+                            value={s.rpc.smallImage}
+                            placeholder="https://..."
+                            onChange={(v) => {
+                                s.rpc.smallImage = v;
+                            }}
+                        />
+                        <FieldInput
+                            label="Small Image Tooltip"
+                            value={s.rpc.smallText}
+                            placeholder="Hover text for small image"
+                            onChange={(v) => {
+                                s.rpc.smallText = v;
+                            }}
+                        />
+                        <FieldInput
+                            label="Button 1 Label"
+                            value={s.rpc.button1Text}
+                            placeholder="Visit Website"
+                            onChange={(v) => {
+                                s.rpc.button1Text = v;
+                            }}
+                        />
+                        <FieldInput
+                            label="Button 1 URL"
+                            value={s.rpc.button1Url}
+                            placeholder="https://..."
+                            onChange={(v) => {
+                                s.rpc.button1Url = v;
+                            }}
+                        />
+                        <FieldInput
+                            label="Button 2 Label"
+                            value={s.rpc.button2Text}
+                            placeholder="Join Server"
+                            onChange={(v) => {
+                                s.rpc.button2Text = v;
+                            }}
+                        />
+                        <FieldInput
+                            label="Button 2 URL"
+                            value={s.rpc.button2Url}
+                            placeholder="https://..."
+                            onChange={(v) => {
+                                s.rpc.button2Url = v;
+                            }}
+                        />
+
                         <ActionButton
-                            title="Apply RPC Now"
+                            title="Apply & Save RPC"
+                            color={COLORS.green}
                             onPress={() => {
                                 s.rpc.enabled = true;
                                 startRpcLoop();
-                                applyRpc();
+                                void applyRpc();
+                                forceUpdate();
                                 showToast("RPC applied");
                             }}
                         />
                         <ActionButton
                             title="Clear RPC"
-                            danger
+                            color={COLORS.danger}
                             onPress={() => {
                                 s.rpc.enabled = false;
                                 stopRpcLoop();
                                 clearRpc();
+                                forceUpdate();
                                 showToast("RPC cleared");
                             }}
                         />
-                    </FormSection>
+                    </SectionCard>
+                </>
+            )}
+
+            {tab === "ai" && (
+                <>
+                    <SectionCard title="AI Persona & Behavior" accent="#A855F7">
+                        <ToggleRow
+                            label="Global AI Mode"
+                            subLabel="Reply to incoming messages everywhere."
+                            value={s.ai.global}
+                            accent="#A855F7"
+                            onValueChange={(v) => {
+                                s.ai.global = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <ToggleRow
+                            label="Disable Reply Ping"
+                            subLabel="Send AI responses without replying/pinging the user."
+                            value={s.ai.disablePing}
+                            onValueChange={(v) => {
+                                s.ai.disablePing = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <View style={{ marginTop: 10 }}>
+                            <FieldInput
+                                label="AI Name"
+                                value={s.ai.aiName}
+                                onChange={(v) => {
+                                    s.ai.aiName = v;
+                                }}
+                            />
+                            <FieldInput
+                                label="Personality"
+                                value={s.ai.personality}
+                                multiline
+                                onChange={(v) => {
+                                    s.ai.personality = v;
+                                }}
+                            />
+                            <FieldInput
+                                label="Backstory"
+                                value={s.ai.backstory}
+                                multiline
+                                onChange={(v) => {
+                                    s.ai.backstory = v;
+                                }}
+                            />
+                            <FieldInput
+                                label="Rules"
+                                value={s.ai.rules}
+                                multiline
+                                onChange={(v) => {
+                                    s.ai.rules = v;
+                                }}
+                            />
+                        </View>
+                    </SectionCard>
+
+                    <SectionCard title="Targeting (Comma-Separated IDs)">
+                        <FieldInput
+                            label="Enabled Channels (Mention)"
+                            value={s.ai.enabledChannels.join(", ")}
+                            placeholder="Channel IDs..."
+                            onChange={(v) => {
+                                s.ai.enabledChannels = parseCsvList(v);
+                            }}
+                        />
+                        <FieldInput
+                            label="Free-Will Channels (Always Reply)"
+                            value={s.ai.freeWillChannels.join(", ")}
+                            placeholder="Channel IDs..."
+                            onChange={(v) => {
+                                s.ai.freeWillChannels = parseCsvList(v);
+                            }}
+                        />
+                        <FieldInput
+                            label="Enabled Servers (Mention)"
+                            value={s.ai.enabledServers.join(", ")}
+                            placeholder="Guild IDs..."
+                            onChange={(v) => {
+                                s.ai.enabledServers = parseCsvList(v);
+                            }}
+                        />
+                        <FieldInput
+                            label="DM User IDs"
+                            value={s.ai.dmUsers.join(", ")}
+                            placeholder="User IDs..."
+                            onChange={(v) => {
+                                s.ai.dmUsers = parseCsvList(v);
+                            }}
+                        />
+                        <FieldInput
+                            label="Blocked User IDs"
+                            value={s.ai.blockedUsers.join(", ")}
+                            placeholder="User IDs..."
+                            onChange={(v) => {
+                                s.ai.blockedUsers = parseCsvList(v);
+                            }}
+                        />
+                    </SectionCard>
+
+                    <SectionCard title="AI Providers & API Keys">
+                        <FieldInput
+                            label="Chat Completions Endpoint"
+                            value={s.ai.endpoint}
+                            onChange={(v) => {
+                                s.ai.endpoint = v;
+                            }}
+                        />
+                        <FieldInput
+                            label="Chat Model"
+                            value={s.ai.model}
+                            onChange={(v) => {
+                                s.ai.model = v;
+                            }}
+                        />
+                        <FieldInput
+                            label="Chat API Key (optional)"
+                            value={s.ai.apiKey}
+                            placeholder="Bearer token if required"
+                            onChange={(v) => {
+                                s.ai.apiKey = v;
+                            }}
+                        />
+                        <FieldInput
+                            label="Nvidia SD3 API Key (/chrolo-img)"
+                            value={s.ai.nvidiaApiKey}
+                            placeholder="nvapi-..."
+                            onChange={(v) => {
+                                s.ai.nvidiaApiKey = v;
+                            }}
+                        />
+                        <ActionButton
+                            title="Clear AI Chat History"
+                            color={COLORS.danger}
+                            onPress={() => {
+                                s.ai.history = {};
+                                showToast("AI conversation history cleared");
+                            }}
+                        />
+                    </SectionCard>
                 </>
             )}
 
             {tab === "tools" && (
                 <>
-                    <FormSection title="Discord Quest Auto-Completer">
-                        <FormRow
-                            label="Status"
-                            subLabel={questRunner.running ? "Running..." : "Idle"}
-                        />
+                    <SectionCard
+                        title="Discord Quest Auto-Completer"
+                        subtitle={`Status: ${questRunner.running ? "Running..." : "Idle"}`}
+                        accent={COLORS.green}
+                    >
                         <ActionButton
                             title={questRunner.running ? "Quest Runner Active..." : "Start Active Quests"}
+                            color={COLORS.green}
                             onPress={() => {
-                                if (!questRunner.running) questRunner.runAllValid();
+                                if (!questRunner.running) void questRunner.runAllValid();
                             }}
                         />
                         <ActionButton
                             title="Stop Quest Runner"
-                            danger
+                            color={COLORS.danger}
                             onPress={() => questRunner.stopAll()}
                         />
                         {questRunner.logs.length > 0 && (
-                            <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+                            <View style={{ marginTop: 10 }}>
                                 <Codeblock>{questRunner.logs.slice(0, 12).join("\n")}</Codeblock>
                             </View>
                         )}
-                    </FormSection>
+                    </SectionCard>
 
-                    <FormSection title="Server Cloner">
-                        <FormInput
-                            title="Source Guild ID"
+                    <SectionCard title="Server Cloner" accent="#F97316">
+                        <FieldInput
+                            label="Source Guild ID"
                             value={cloneSrc}
                             placeholder="Guild ID to copy from"
                             onChange={setCloneSrc}
                         />
-                        <FormInput
-                            title="Target Guild ID"
+                        <FieldInput
+                            label="Target Guild ID"
                             value={cloneDst}
                             placeholder="Guild ID to overwrite"
                             onChange={setCloneDst}
                         />
-                        <FormSwitchRow
+                        <ToggleRow
                             label="Delete Existing Target Channels"
                             value={cloneDelCh}
                             onValueChange={setCloneDelCh}
                         />
-                        <FormSwitchRow
+                        <ToggleRow
                             label="Delete Existing Target Roles"
                             value={cloneDelRoles}
                             onValueChange={setCloneDelRoles}
                         />
-                        <FormSwitchRow
-                            label="Clone Emojis"
-                            value={cloneEmojis}
-                            onValueChange={setCloneEmojis}
-                        />
-                        <FormSwitchRow
+                        <ToggleRow label="Clone Emojis" value={cloneEmojis} onValueChange={setCloneEmojis} />
+                        <ToggleRow
                             label="Clone Server Name & Icon"
                             value={cloneInfo}
                             onValueChange={setCloneInfo}
@@ -594,31 +1187,32 @@ export default function Settings() {
                         />
                         <ActionButton
                             title="Stop Cloner"
-                            danger
+                            color={COLORS.danger}
                             onPress={() => serverCloner.stop()}
                         />
                         {serverCloner.logs.length > 0 && (
-                            <View style={{ paddingHorizontal: 16, paddingBottom: 8 }}>
+                            <View style={{ marginTop: 10 }}>
                                 <Codeblock>{serverCloner.logs.slice(0, 15).join("\n")}</Codeblock>
                             </View>
                         )}
-                    </FormSection>
+                    </SectionCard>
                 </>
             )}
 
             {tab === "auto" && (
                 <>
-                    <FormSection title="Clipboard Snippets (/chrolo-clip)">
-                        <FormInput
-                            title="Trigger Key"
+                    <SectionCard title="Clipboard Snippets (/chrolo-clip)">
+                        <FieldInput
+                            label="Trigger Key"
                             value={clipKey}
                             placeholder="e.g. rules"
                             onChange={setClipKey}
                         />
-                        <FormInput
-                            title="Response Text"
+                        <FieldInput
+                            label="Response Text"
                             value={clipVal}
                             placeholder="Text to send..."
+                            multiline
                             onChange={setClipVal}
                         />
                         <ActionButton
@@ -628,42 +1222,48 @@ export default function Settings() {
                                 s.clipboard.triggers[clipKey.trim()] = clipVal;
                                 setClipKey("");
                                 setClipVal("");
+                                forceUpdate();
                                 showToast("Snippet saved");
                             }}
                         />
                         {Object.entries(s.clipboard.triggers).map(([k, v]: [string, any]) => (
-                            <FormRow
+                            <ListItemRow
                                 key={k}
-                                label={k}
-                                subLabel={`${String(v).slice(0, 60)} (tap to delete)`}
+                                title={k}
+                                subtitle={`${String(v).slice(0, 60)} (tap to delete)`}
                                 onPress={() => {
                                     delete s.clipboard.triggers[k];
+                                    forceUpdate();
                                     showToast(`Deleted ${k}`);
                                 }}
                             />
                         ))}
-                    </FormSection>
+                    </SectionCard>
 
-                    <FormSection title="Auto-Reactions">
-                        <FormSwitchRow
+                    <SectionCard title="Auto-Reactions" accent={COLORS.amber}>
+                        <ToggleRow
                             label="Global Auto-Reactions"
                             value={s.reactions.global}
-                            onValueChange={(v: boolean) => {
+                            accent={COLORS.amber}
+                            onValueChange={(v) => {
                                 s.reactions.global = v;
+                                forceUpdate();
                             }}
                         />
-                        <FormInput
-                            title="Text Trigger (or User ID)"
-                            value={reactTrigger}
-                            placeholder="keyword or user ID"
-                            onChange={setReactTrigger}
-                        />
-                        <FormInput
-                            title="Emoji (unicode or <:name:id>)"
-                            value={reactEmoji}
-                            placeholder="🔥"
-                            onChange={setReactEmoji}
-                        />
+                        <View style={{ marginTop: 10 }}>
+                            <FieldInput
+                                label="Text Trigger (or User ID)"
+                                value={reactTrigger}
+                                placeholder="keyword or user ID"
+                                onChange={setReactTrigger}
+                            />
+                            <FieldInput
+                                label="Emoji (unicode or <:name:id>)"
+                                value={reactEmoji}
+                                placeholder="🔥"
+                                onChange={setReactEmoji}
+                            />
+                        </View>
                         <ActionButton
                             title="Add Text Reaction Trigger"
                             onPress={() => {
@@ -673,11 +1273,13 @@ export default function Settings() {
                                 s.reactions.textTriggers[reactTrigger.trim()] = list;
                                 setReactTrigger("");
                                 setReactEmoji("");
+                                forceUpdate();
                                 showToast("Added text trigger");
                             }}
                         />
                         <ActionButton
                             title="Add User ID Reaction Trigger"
+                            color="#3B82F6"
                             onPress={() => {
                                 if (!reactTrigger.trim() || !reactEmoji.trim()) return;
                                 const list = s.reactions.userTriggers[reactTrigger.trim()] || [];
@@ -685,45 +1287,41 @@ export default function Settings() {
                                 s.reactions.userTriggers[reactTrigger.trim()] = list;
                                 setReactTrigger("");
                                 setReactEmoji("");
+                                forceUpdate();
                                 showToast("Added user trigger");
                             }}
                         />
                         {Object.entries(s.reactions.textTriggers).map(([k, list]: [string, any]) => (
-                            <FormRow
+                            <ListItemRow
                                 key={`txt-${k}`}
-                                label={`Text: "${k}"`}
-                                subLabel={`${(list || []).join(" ")} (tap to remove)`}
+                                title={`Text: "${k}"`}
+                                subtitle={`${(list || []).join(" ")} (tap to remove)`}
                                 onPress={() => {
                                     delete s.reactions.textTriggers[k];
+                                    forceUpdate();
                                 }}
                             />
                         ))}
                         {Object.entries(s.reactions.userTriggers).map(([k, list]: [string, any]) => (
-                            <FormRow
+                            <ListItemRow
                                 key={`usr-${k}`}
-                                label={`User: ${k}`}
-                                subLabel={`${(list || []).join(" ")} (tap to remove)`}
+                                title={`User: ${k}`}
+                                subtitle={`${(list || []).join(" ")} (tap to remove)`}
                                 onPress={() => {
                                     delete s.reactions.userTriggers[k];
+                                    forceUpdate();
                                 }}
                             />
                         ))}
-                    </FormSection>
+                    </SectionCard>
 
-                    <FormSection title="Auto-Message Timers">
-                        <FormInput
-                            title="Channel ID"
-                            value={autoCh}
-                            onChange={setAutoCh}
-                        />
-                        <FormInput
-                            title="Message"
-                            value={autoMsgText}
-                            onChange={setAutoMsgText}
-                        />
-                        <FormInput
-                            title="Interval (minutes)"
+                    <SectionCard title="Auto-Message Timers">
+                        <FieldInput label="Channel ID" value={autoCh} onChange={setAutoCh} />
+                        <FieldInput label="Message" value={autoMsgText} multiline onChange={setAutoMsgText} />
+                        <FieldInput
+                            label="Interval (minutes)"
                             value={autoInterval}
+                            keyboardType="numeric"
                             onChange={setAutoInterval}
                         />
                         <ActionButton
@@ -740,38 +1338,32 @@ export default function Settings() {
                                 });
                                 syncSchedulers();
                                 setAutoMsgText("");
+                                forceUpdate();
                                 showToast("Auto-message scheduled");
                             }}
                         />
                         {s.autoMsg.map((item: any) => (
-                            <FormRow
+                            <ListItemRow
                                 key={item.id}
-                                label={`#${item.channelId} every ${item.interval} ${item.unit}(s)`}
-                                subLabel={`${item.message.slice(0, 50)} (tap to remove)`}
+                                title={`#${item.channelId} every ${item.interval} ${item.unit}(s)`}
+                                subtitle={`${item.message.slice(0, 50)} (tap to remove)`}
                                 onPress={() => {
                                     s.autoMsg = s.autoMsg.filter((x: any) => x.id !== item.id);
                                     syncSchedulers();
+                                    forceUpdate();
                                 }}
                             />
                         ))}
-                    </FormSection>
+                    </SectionCard>
 
-                    <FormSection title="Channel Mirror">
-                        <FormInput
-                            title="Source Channel ID"
-                            value={mirrorSrc}
-                            onChange={setMirrorSrc}
-                        />
-                        <FormInput
-                            title="Target Channel ID (if no webhook)"
+                    <SectionCard title="Channel Mirror">
+                        <FieldInput label="Source Channel ID" value={mirrorSrc} onChange={setMirrorSrc} />
+                        <FieldInput
+                            label="Target Channel ID (if no webhook)"
                             value={mirrorDst}
                             onChange={setMirrorDst}
                         />
-                        <FormInput
-                            title="Webhook URL (optional)"
-                            value={mirrorWebhook}
-                            onChange={setMirrorWebhook}
-                        />
+                        <FieldInput label="Webhook URL (optional)" value={mirrorWebhook} onChange={setMirrorWebhook} />
                         <ActionButton
                             title="Save Mirror Rule"
                             onPress={() => {
@@ -785,35 +1377,30 @@ export default function Settings() {
                                 setMirrorSrc("");
                                 setMirrorDst("");
                                 setMirrorWebhook("");
+                                forceUpdate();
                                 showToast("Mirror added");
                             }}
                         />
                         {Object.entries(s.mirrors).map(([src, r]: [string, any]) => (
-                            <FormRow
+                            <ListItemRow
                                 key={src}
-                                label={`${src} -> ${r.mode === "webhook" ? "Webhook" : r.targetId}`}
-                                subLabel="Tap to delete mirror"
+                                title={`${src} -> ${r.mode === "webhook" ? "Webhook" : r.targetId}`}
+                                subtitle="Tap to delete mirror"
                                 onPress={() => {
                                     delete s.mirrors[src];
+                                    forceUpdate();
                                 }}
                             />
                         ))}
-                    </FormSection>
+                    </SectionCard>
 
-                    <FormSection title="Text Welcomer">
-                        <FormInput
-                            title="Guild ID"
-                            value={welcomeGuild}
-                            onChange={setWelcomeGuild}
-                        />
-                        <FormInput
-                            title="Welcome Channel ID"
-                            value={welcomeCh}
-                            onChange={setWelcomeCh}
-                        />
-                        <FormInput
-                            title="Message ({user}, {server}, {count})"
+                    <SectionCard title="Text Welcomer">
+                        <FieldInput label="Guild ID" value={welcomeGuild} onChange={setWelcomeGuild} />
+                        <FieldInput label="Welcome Channel ID" value={welcomeCh} onChange={setWelcomeCh} />
+                        <FieldInput
+                            label="Message ({user}, {server}, {count})"
                             value={welcomeText}
+                            multiline
                             onChange={setWelcomeText}
                         />
                         <ActionButton
@@ -824,21 +1411,22 @@ export default function Settings() {
                                     channelId: welcomeCh.trim(),
                                     textMessage: welcomeText,
                                 };
+                                forceUpdate();
                                 showToast("Welcomer saved");
                             }}
                         />
                         {Object.entries(s.welcomer).map(([gid, w]: [string, any]) => (
-                            <FormRow
+                            <ListItemRow
                                 key={gid}
-                                label={`Guild ${gid} -> #${w.channelId}`}
-                                subLabel={`${w.textMessage} (tap to remove)`}
+                                title={`Guild ${gid} -> #${w.channelId}`}
+                                subtitle={`${w.textMessage} (tap to remove)`}
                                 onPress={() => {
                                     delete s.welcomer[gid];
+                                    forceUpdate();
                                 }}
                             />
                         ))}
-                    </FormSection>
-                    <FormDivider />
+                    </SectionCard>
                 </>
             )}
         </ScrollView>

@@ -1,3 +1,12 @@
+declare namespace JSX {
+    interface IntrinsicAttributes {
+        key?: any;
+    }
+    interface ElementChildrenAttribute {
+        children: {};
+    }
+}
+
 declare module "@vendetta/plugin" {
     export const id: string;
     export const manifest: {
@@ -48,6 +57,8 @@ declare module "@vendetta/metro/common" {
         useState<T>(initial: T | (() => T)): [T, (next: T | ((prev: T) => T)) => void];
         useEffect(effect: () => void | (() => void), deps?: any[]): void;
         useReducer<R>(reducer: (state: R, action?: any) => R, initialState: R): [R, (action?: any) => void];
+        useRef<T>(initial: T): { current: T };
+        useCallback<T extends (...args: any[]) => any>(fn: T, deps: any[]): T;
     };
     export const ReactNative: Record<string, any>;
     export const stylesheet: {

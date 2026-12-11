@@ -94,10 +94,18 @@ export interface ChroloStorage {
         button2Text: string;
         button2Url: string;
         enableProgressBar: boolean;
+        startOffsetVal: number;
+        startOffsetUnit: "minute" | "hour" | "day";
+        endDurationVal: number;
+        endDurationUnit: "minute" | "hour" | "day";
         startTimestamp: number;
         endTimestamp: number;
+        spoofEnabled: boolean;
+        spoofType: "none" | "playstation" | "crunchyroll";
+        platform: string;
         gameSpoofing: boolean;
         selectedGame: string;
+        epochGameTimestamp: number;
     };
     reactions: {
         global: boolean;
@@ -184,10 +192,18 @@ export function initStorage(): ChroloStorage {
         button2Text: "",
         button2Url: "",
         enableProgressBar: false,
+        startOffsetVal: 0,
+        startOffsetUnit: "minute",
+        endDurationVal: 0,
+        endDurationUnit: "minute",
         startTimestamp: 0,
         endTimestamp: 0,
+        spoofEnabled: false,
+        spoofType: "none",
+        platform: "",
         gameSpoofing: false,
         selectedGame: "none",
+        epochGameTimestamp: 0,
         ...(storage.rpc || {}),
     };
 

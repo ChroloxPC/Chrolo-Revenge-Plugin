@@ -184,10 +184,18 @@ function initStorage() {
         button2Text: "",
         button2Url: "",
         enableProgressBar: false,
+        startOffsetVal: 0,
+        startOffsetUnit: "minute",
+        endDurationVal: 0,
+        endDurationUnit: "minute",
         startTimestamp: 0,
         endTimestamp: 0,
+        spoofEnabled: false,
+        spoofType: "none",
+        platform: "",
         gameSpoofing: false,
         selectedGame: "none",
+        epochGameTimestamp: 0,
         ...(plugin.storage.rpc || {}),
     };
     plugin.storage.reactions = {
@@ -654,116 +662,221 @@ async function handleAiMessage(message, channel) {
         // Ignore AI reply errors silently so chat doesn't break
     }
 }const RPC_SOCKET_ID = "ChroloRPC";
+const ACTIVITY_TYPES = [
+    { value: 0, label: "Playing" },
+    { value: 1, label: "Streaming" },
+    { value: 2, label: "Listening" },
+    { value: 3, label: "Watching" },
+    { value: 5, label: "Competing" },
+];
+const SPOOF_APPS = {
+    playstation: {
+        appId: "1008890872156405890",
+        name: "PlayStation 5",
+        platform: "ps5",
+        icon: "https://upload.wikimedia.org/wikipedia/commons/thumb/4/4e/Playstation_logo_colour.svg/240px-Playstation_logo_colour.svg.png",
+    },
+    crunchyroll: {
+        appId: "981509069309354054",
+        name: "Crunchyroll",
+        icon: "https://upload.wikimedia.org/wikipedia/commons/thumb/0/08/Crunchyroll_Logo.png/240px-Crunchyroll_Logo.png",
+    },
+};
+const PLATFORM_TAGS = [
+    { value: "", label: "None" },
+    { value: "ps5", label: "PS5" },
+    { value: "ps4", label: "PS4" },
+    { value: "xbox", label: "Xbox" },
+    { value: "desktop", label: "Desktop" },
+    { value: "embedded", label: "Embedded" },
+];
 const SPOOF_GAMES = {
     minecraft: {
         appId: "1402418491272986635",
         name: "Minecraft",
         img: "https://cdn.discordapp.com/app-icons/1402418491272986635/166fbad351ecdd02d11a3b464748f66b.png?size=240&keep_aspect_ratio=false",
+        platform: "ps5",
     },
     genshin: {
         appId: "762434991303950386",
         name: "Genshin Impact",
         img: "https://cdn.discordapp.com/app-icons/762434991303950386/eb0e25b739e4fa38c1671a3d1edcd1e0.png?size=240&keep_aspect_ratio=false",
+        platform: "ps5",
     },
     wuthering_waves: {
         appId: "1247227126416146462",
         name: "Wuthering Waves",
         img: "https://cdn.discordapp.com/app-icons/1247227126416146462/c7bb04bdddaa82cf045b02df7168365e.png?size=240&keep_aspect_ratio=false",
+        platform: "ps5",
     },
     forza_horizon_5: {
         appId: "905961880789590076",
         name: "Forza Horizon 5",
         img: "https://cdn.discordapp.com/app-icons/905961880789590076/229e83c3817d45ecabdaa2f343eadd34.png?size=240&keep_aspect_ratio=false",
+        platform: "ps5",
     },
     arknights_endfield: {
         appId: "1461154307171811401",
         name: "Arknights:Endfield",
         img: "https://cdn.discordapp.com/app-icons/1461154307171811401/a1c43f46f274856e6fb9edc8afda149d.png?size=240&keep_aspect_ratio=false",
+        platform: "ps5",
     },
     valorant: {
         appId: "700136079562375258",
         name: "Valorant",
         img: "https://cdn.discordapp.com/app-icons/700136079562375258/e55fc8259df1548328f977d302779ab7.png?size=240&keep_aspect_ratio=false",
+        platform: "ps5",
     },
     gta5: {
         appId: "1402418714716143646",
         name: "GTA5",
         img: "https://cdn.discordapp.com/app-icons/1402418714716143646/b77111108195cd5e4dd2011dd39bf67d.png?size=240&keep_aspect_ratio=false",
+        platform: "ps5",
     },
     vrchat: {
         appId: "398632010442211348",
         name: "VRChat",
         img: "https://cdn.discordapp.com/app-icons/398632010442211348/5881acfa9405ee69158591ec1a791c74.png?size=240&keep_aspect_ratio=false",
+        platform: "ps5",
     },
     cs2: {
         appId: "1158877933042143272",
         name: "Counter-Strike 2",
         img: "https://cdn.discordapp.com/app-icons/1158877933042143272/558f5a26ecb3b17c3dea3d15c1df537a.png?size=80&keep_aspect_ratio=false",
+        platform: "ps5",
     },
 };
 let rpcTimer = null;
-let gameStartEpoch = Date.now();
-function buildActivityPayload() {
+const assetCache = new Map();
+let _assetModule;
+function unitToMs$1(val, unit) {
+    if (!val || val <= 0 || isNaN(val))
+        return 0;
+    switch (unit) {
+        case "hour":
+            return val * 60 * 60 * 1000;
+        case "day":
+            return val * 24 * 60 * 60 * 1000;
+        case "minute":
+        default:
+            return val * 60 * 1000;
+    }
+}
+async function resolveAssetKey(appId, raw) {
+    const val = raw?.trim();
+    if (!val)
+        return undefined;
+    if (!val.startsWith("http://") && !val.startsWith("https://"))
+        return val;
+    const cacheKey = `${appId}:${val}`;
+    const cached = assetCache.get(cacheKey);
+    if (cached)
+        return cached;
+    try {
+        _assetModule ?? (_assetModule = metro.findByProps("fetchAssetIds"));
+        if (_assetModule?.fetchAssetIds) {
+            const res = await _assetModule.fetchAssetIds(appId, [val]);
+            const resolved = Array.isArray(res) ? res[0] : undefined;
+            if (resolved) {
+                assetCache.set(cacheKey, resolved);
+                return resolved;
+            }
+        }
+    }
+    catch {
+        // fallback to raw URL
+    }
+    return val;
+}
+async function buildActivityPayload() {
     const { rpc } = getStorage();
     if (!rpc.enabled)
         return null;
     if (rpc.gameSpoofing && rpc.selectedGame && SPOOF_GAMES[rpc.selectedGame]) {
         const game = SPOOF_GAMES[rpc.selectedGame];
+        if (!rpc.epochGameTimestamp)
+            rpc.epochGameTimestamp = Date.now();
+        const resolvedImg = await resolveAssetKey(game.appId, game.img);
         return {
             application_id: game.appId,
             name: game.name,
             type: 0,
-            timestamps: { start: gameStartEpoch },
+            platform: rpc.platform || game.platform,
+            timestamps: { start: rpc.epochGameTimestamp },
             assets: {
-                large_image: game.img,
+                large_image: resolvedImg || game.img,
                 large_text: game.name,
             },
         };
     }
+    let appId = rpc.applicationId?.trim() || getCurrentUserId() || "0";
+    let platform = rpc.platform?.trim() || "";
+    if (rpc.spoofEnabled && rpc.spoofType !== "none") {
+        const spoofCfg = SPOOF_APPS[rpc.spoofType];
+        if (spoofCfg) {
+            appId = spoofCfg.appId;
+            if (spoofCfg.platform && !platform) {
+                platform = spoofCfg.platform;
+            }
+        }
+    }
     const activity = {
-        application_id: rpc.applicationId || getCurrentUserId() || "0",
-        name: rpc.name || "Chrolo",
+        application_id: appId,
+        name: rpc.name?.trim() || "Chrolo",
         type: typeof rpc.type === "number" ? rpc.type : 0,
     };
+    if (platform) {
+        activity.platform = platform;
+    }
     if (activity.type === 1) {
         activity.url = "https://twitch.tv/discord";
     }
-    if (rpc.details)
-        activity.details = rpc.details;
-    if (rpc.state)
-        activity.state = rpc.state;
-    if (rpc.enableProgressBar && rpc.endTimestamp > 0) {
+    if (rpc.details?.trim())
+        activity.details = rpc.details.trim();
+    if (rpc.state?.trim())
+        activity.state = rpc.state.trim();
+    const startOffsetMs = unitToMs$1(Number(rpc.startOffsetVal), rpc.startOffsetUnit);
+    const endDurationMs = unitToMs$1(Number(rpc.endDurationVal), rpc.endDurationUnit);
+    if (rpc.enableProgressBar && endDurationMs > 0) {
+        const start = rpc.startTimestamp > 0 ? rpc.startTimestamp : Date.now() - startOffsetMs;
         activity.timestamps = {
-            start: rpc.startTimestamp || Date.now(),
-            end: rpc.endTimestamp,
+            start,
+            end: rpc.endTimestamp > 0 ? rpc.endTimestamp : start + endDurationMs,
         };
     }
     else if (rpc.startTimestamp > 0) {
         activity.timestamps = { start: rpc.startTimestamp };
     }
-    const assets = {};
-    if (rpc.largeImage) {
-        assets.large_image = rpc.largeImage;
-        if (rpc.largeText)
-            assets.large_text = rpc.largeText;
+    else if (startOffsetMs > 0) {
+        activity.timestamps = { start: Date.now() - startOffsetMs };
     }
-    if (rpc.smallImage) {
-        assets.small_image = rpc.smallImage;
-        if (rpc.smallText)
-            assets.small_text = rpc.smallText;
+    const [largeImg, smallImg] = await Promise.all([
+        resolveAssetKey(appId, rpc.largeImage),
+        resolveAssetKey(appId, rpc.smallImage),
+    ]);
+    const assets = {};
+    if (largeImg) {
+        assets.large_image = largeImg;
+        if (rpc.largeText?.trim())
+            assets.large_text = rpc.largeText.trim();
+    }
+    if (smallImg) {
+        assets.small_image = smallImg;
+        if (rpc.smallText?.trim())
+            assets.small_text = rpc.smallText.trim();
     }
     if (Object.keys(assets).length > 0)
         activity.assets = assets;
     const isValidUrl = (u) => u && (u.startsWith("http://") || u.startsWith("https://"));
     const buttons = [];
     const buttonUrls = [];
-    if (rpc.button1Text && isValidUrl(rpc.button1Url)) {
-        buttons.push(rpc.button1Text);
-        buttonUrls.push(rpc.button1Url);
+    if (rpc.button1Text?.trim() && isValidUrl(rpc.button1Url?.trim())) {
+        buttons.push(rpc.button1Text.trim());
+        buttonUrls.push(rpc.button1Url.trim());
     }
-    if (rpc.button2Text && isValidUrl(rpc.button2Url)) {
-        buttons.push(rpc.button2Text);
-        buttonUrls.push(rpc.button2Url);
+    if (rpc.button2Text?.trim() && isValidUrl(rpc.button2Url?.trim())) {
+        buttons.push(rpc.button2Text.trim());
+        buttonUrls.push(rpc.button2Url.trim());
     }
     if (buttons.length > 0) {
         activity.buttons = buttons;
@@ -771,8 +884,8 @@ function buildActivityPayload() {
     }
     return activity;
 }
-function applyRpc() {
-    const activity = buildActivityPayload();
+async function applyRpc() {
+    const activity = await buildActivityPayload();
     common.FluxDispatcher.dispatch({
         type: "LOCAL_ACTIVITY_UPDATE",
         activity,
@@ -788,16 +901,18 @@ function clearRpc() {
 }
 function startRpcLoop() {
     stopRpcLoop();
-    gameStartEpoch = Date.now();
     const { rpc } = getStorage();
     if (!rpc.enabled) {
         clearRpc();
         return;
     }
-    applyRpc();
+    if (rpc.gameSpoofing && !rpc.epochGameTimestamp) {
+        rpc.epochGameTimestamp = Date.now();
+    }
+    void applyRpc();
     rpcTimer = setInterval(() => {
         if (getStorage().rpc.enabled) {
-            applyRpc();
+            void applyRpc();
         }
     }, 60000);
 }
@@ -1703,20 +1818,42 @@ function registerChroloCommands() {
     // /chrolo-rpc
     unreg.push(commands.registerCommand({
         name: "chrolo-rpc",
-        description: "Control Chrolo Rich Presence or Game Spoofing",
+        description: "Control Chrolo Rich Presence, PlayStation/Crunchyroll spoof & Game Spoofing",
         options: [
             { name: "enabled", description: "Enable or disable RPC", type: 5, required: true },
+            { name: "spoof", description: "App spoof: playstation | crunchyroll | none", type: 3, required: false },
             { name: "game", description: "Game spoof key (e.g. minecraft, valorant, cs2, none)", type: 3, required: false },
+            { name: "type", description: "Activity type: playing | streaming | listening | watching | competing", type: 3, required: false },
             { name: "name", description: "Custom activity name", type: 3, required: false },
             { name: "details", description: "Custom details line", type: 3, required: false },
+            { name: "state", description: "Custom state line", type: 3, required: false },
         ],
-        execute: (args, ctx) => {
+        execute: async (args, ctx) => {
             const enabled = Boolean(getArg(args, "enabled"));
+            const spoof = getArg(args, "spoof");
             const game = getArg(args, "game");
+            const typeStr = getArg(args, "type");
             const name = getArg(args, "name");
             const details = getArg(args, "details");
+            const state = getArg(args, "state");
             const { rpc } = getStorage();
             rpc.enabled = enabled;
+            if (spoof !== undefined) {
+                const sk = spoof.toLowerCase();
+                if (sk === "playstation" || sk === "ps5") {
+                    rpc.spoofEnabled = true;
+                    rpc.spoofType = "playstation";
+                    rpc.platform = "ps5";
+                }
+                else if (sk === "crunchyroll") {
+                    rpc.spoofEnabled = true;
+                    rpc.spoofType = "crunchyroll";
+                }
+                else {
+                    rpc.spoofEnabled = false;
+                    rpc.spoofType = "none";
+                }
+            }
             if (game !== undefined) {
                 const key = game.toLowerCase();
                 if (key === "none" || key === "off") {
@@ -1726,16 +1863,36 @@ function registerChroloCommands() {
                 else if (SPOOF_GAMES[key]) {
                     rpc.gameSpoofing = true;
                     rpc.selectedGame = key;
+                    rpc.epochGameTimestamp = Date.now();
+                }
+            }
+            if (typeStr !== undefined) {
+                const map = {
+                    playing: 0,
+                    streaming: 1,
+                    listening: 2,
+                    watching: 3,
+                    competing: 5,
+                };
+                if (map[typeStr.toLowerCase()] !== undefined) {
+                    rpc.type = map[typeStr.toLowerCase()];
                 }
             }
             if (name !== undefined)
                 rpc.name = name;
             if (details !== undefined)
                 rpc.details = details;
+            if (state !== undefined)
+                rpc.state = state;
             if (enabled) {
                 startRpcLoop();
-                applyRpc();
-                sendEphemeral(ctx.channel.id, `RPC **enabled** (${rpc.gameSpoofing ? `Spoofing ${rpc.selectedGame}` : rpc.name}).`);
+                await applyRpc();
+                const modeLabel = rpc.gameSpoofing
+                    ? `Game: ${rpc.selectedGame}`
+                    : rpc.spoofEnabled && rpc.spoofType !== "none"
+                        ? `${rpc.name} (${rpc.spoofType})`
+                        : rpc.name;
+                sendEphemeral(ctx.channel.id, `RPC **enabled** — \`${modeLabel}\`.`);
             }
             else {
                 stopRpcLoop();
@@ -1984,26 +2141,170 @@ async function handleChatPrefixCommand(message) {
         return true;
     }
     return false;
-}const { ScrollView, View, Text, TouchableOpacity } = common.ReactNative;
-const { FormSection, FormRow, FormSwitchRow, FormInput, FormDivider } = components.Forms;
+}const { ScrollView, View, Text, TouchableOpacity, TextInput, Image, Animated } = common.ReactNative;
 const TABS = [
     { key: "general", label: "General" },
+    { key: "rpc", label: "RPC Studio" },
     { key: "ai", label: "AI" },
-    { key: "rpc", label: "RPC" },
-    { key: "tools", label: "Quests/Clone" },
+    { key: "tools", label: "Quests & Clone" },
     { key: "auto", label: "Automation" },
 ];
-function ActionButton({ title, onPress, danger = false, }) {
-    return (common.React.createElement(TouchableOpacity, { onPress: onPress, style: {
-            backgroundColor: danger ? "#DA373C" : "#5865F2",
-            paddingVertical: 10,
-            paddingHorizontal: 14,
-            borderRadius: 8,
+const COLORS = {
+    cardBg: "#1E1F26",
+    cardBorder: "rgba(255,255,255,0.08)",
+    inputBg: "#14151A",
+    inputBorder: "rgba(255,255,255,0.12)",
+    accent: "#5865F2",
+    accentSoft: "rgba(88,101,242,0.18)",
+    green: "#23A55A",
+    danger: "#DA373C",
+    amber: "#F0B232",
+    text: "#F2F3F5",
+    muted: "#949BA4",
+};
+function SectionCard({ title, accent = COLORS.accent, subtitle, children, }) {
+    return (common.React.createElement(View, { style: {
+            backgroundColor: COLORS.cardBg,
+            borderRadius: 14,
+            borderWidth: 1,
+            borderColor: COLORS.cardBorder,
+            marginHorizontal: 12,
+            marginBottom: 12,
+            padding: 14,
+        } },
+        common.React.createElement(View, { style: { flexDirection: "row", alignItems: "center", marginBottom: subtitle ? 4 : 10 } },
+            common.React.createElement(View, { style: {
+                    width: 4,
+                    height: 16,
+                    borderRadius: 2,
+                    backgroundColor: accent,
+                    marginRight: 8,
+                } }),
+            common.React.createElement(Text, { style: { color: COLORS.text, fontWeight: "700", fontSize: 15 } }, title)),
+        subtitle ? (common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, marginBottom: 10 } }, subtitle)) : null,
+        children));
+}
+function ToggleRow({ label, subLabel, value, onValueChange, accent = COLORS.accent, }) {
+    const [checked, setChecked] = common.React.useState(Boolean(value));
+    const anim = common.React.useRef(new Animated.Value(value ? 1 : 0)).current;
+    common.React.useEffect(() => {
+        const next = Boolean(value);
+        setChecked(next);
+        Animated.timing(anim, {
+            toValue: next ? 1 : 0,
+            duration: 160,
+            useNativeDriver: false,
+        }).start();
+    }, [value]);
+    const handlePress = () => {
+        const next = !checked;
+        setChecked(next);
+        Animated.timing(anim, {
+            toValue: next ? 1 : 0,
+            duration: 160,
+            useNativeDriver: false,
+        }).start();
+        onValueChange(next);
+    };
+    const translateX = anim.interpolate({
+        inputRange: [0, 1],
+        outputRange: [2, 22],
+    });
+    const trackBg = anim.interpolate({
+        inputRange: [0, 1],
+        outputRange: ["#4E5058", accent],
+    });
+    return (common.React.createElement(TouchableOpacity, { activeOpacity: 0.75, onPress: handlePress, style: {
+            flexDirection: "row",
             alignItems: "center",
-            marginHorizontal: 16,
-            marginVertical: 6,
+            justifyContent: "space-between",
+            paddingVertical: 10,
+            borderBottomWidth: 1,
+            borderBottomColor: "rgba(255,255,255,0.05)",
+        } },
+        common.React.createElement(View, { style: { flex: 1, paddingRight: 12 } },
+            common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 14, fontWeight: "600" } }, label),
+            subLabel ? (common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, marginTop: 2 } }, subLabel)) : null),
+        common.React.createElement(Animated.View, { style: {
+                width: 46,
+                height: 26,
+                borderRadius: 13,
+                backgroundColor: trackBg,
+                justifyContent: "center",
+            } },
+            common.React.createElement(Animated.View, { style: {
+                    width: 22,
+                    height: 22,
+                    borderRadius: 11,
+                    backgroundColor: "#FFFFFF",
+                    transform: [{ translateX }],
+                } }))));
+}
+function FieldInput({ label, value, placeholder, onChange, keyboardType = "default", multiline = false, }) {
+    return (common.React.createElement(View, { style: { marginBottom: 10 } },
+        common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "600", marginBottom: 5 } }, label),
+        common.React.createElement(TextInput, { value: value ?? "", placeholder: placeholder || "", placeholderTextColor: "#5C606B", keyboardType: keyboardType, multiline: multiline, onChangeText: onChange, style: {
+                backgroundColor: COLORS.inputBg,
+                color: COLORS.text,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: COLORS.inputBorder,
+                paddingHorizontal: 12,
+                paddingVertical: multiline ? 10 : 8,
+                fontSize: 14,
+                minHeight: multiline ? 68 : 40,
+            } })));
+}
+function ChipRow({ label, options, selected, onSelect, }) {
+    return (common.React.createElement(View, { style: { marginBottom: 10 } },
+        label ? (common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "600", marginBottom: 6 } }, label)) : null,
+        common.React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 6 } }, options.map((opt) => {
+            const active = selected === opt.value;
+            return (common.React.createElement(TouchableOpacity, { key: String(opt.value), onPress: () => onSelect(opt.value), style: {
+                    paddingHorizontal: 12,
+                    paddingVertical: 6,
+                    borderRadius: 16,
+                    backgroundColor: active ? COLORS.accent : COLORS.inputBg,
+                    borderWidth: 1,
+                    borderColor: active ? COLORS.accent : COLORS.inputBorder,
+                } },
+                common.React.createElement(Text, { style: { color: active ? "#FFFFFF" : COLORS.muted, fontSize: 12, fontWeight: "700" } }, opt.label)));
+        }))));
+}
+function ActionButton({ title, onPress, color = COLORS.accent, }) {
+    return (common.React.createElement(TouchableOpacity, { activeOpacity: 0.8, onPress: onPress, style: {
+            backgroundColor: color,
+            paddingVertical: 11,
+            paddingHorizontal: 14,
+            borderRadius: 10,
+            alignItems: "center",
+            marginTop: 6,
         } },
         common.React.createElement(Text, { style: { color: "#FFFFFF", fontWeight: "700", fontSize: 14 } }, title)));
+}
+function ListItemRow({ title, subtitle, onPress, }) {
+    return (common.React.createElement(TouchableOpacity, { onPress: onPress, style: {
+            backgroundColor: COLORS.inputBg,
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: COLORS.cardBorder,
+            paddingHorizontal: 12,
+            paddingVertical: 9,
+            marginTop: 6,
+        } },
+        common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "600" } }, title),
+        subtitle ? common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 11, marginTop: 2 } }, subtitle) : null));
+}
+function StatusPill({ label, active }) {
+    return (common.React.createElement(View, { style: {
+            paddingHorizontal: 9,
+            paddingVertical: 4,
+            borderRadius: 12,
+            backgroundColor: active ? "rgba(35,165,90,0.22)" : "rgba(255,255,255,0.08)",
+            borderWidth: 1,
+            borderColor: active ? COLORS.green : "rgba(255,255,255,0.1)",
+        } },
+        common.React.createElement(Text, { style: { color: active ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "700" } }, label)));
 }
 function parseCsvList(raw) {
     return raw
@@ -2015,14 +2316,14 @@ function Settings() {
     const s = storage.useProxy(getStorage());
     const [tab, setTab] = common.React.useState("general");
     const [, forceUpdate] = common.React.useReducer((x) => x + 1, 0);
-    // Tools inputs
+    // Cloner local state
     const [cloneSrc, setCloneSrc] = common.React.useState("");
     const [cloneDst, setCloneDst] = common.React.useState("");
     const [cloneDelCh, setCloneDelCh] = common.React.useState(true);
     const [cloneDelRoles, setCloneDelRoles] = common.React.useState(true);
     const [cloneEmojis, setCloneEmojis] = common.React.useState(false);
     const [cloneInfo, setCloneInfo] = common.React.useState(false);
-    // Automation inputs
+    // Automation local state
     const [clipKey, setClipKey] = common.React.useState("");
     const [clipVal, setClipVal] = common.React.useState("");
     const [reactTrigger, setReactTrigger] = common.React.useState("");
@@ -2044,134 +2345,113 @@ function Settings() {
             unsubC();
         };
     }, []);
-    return (common.React.createElement(ScrollView, { style: { flex: 1 } },
+    const rpcSummary = !s.rpc.enabled
+        ? "RPC is currently off"
+        : s.rpc.gameSpoofing && SPOOF_GAMES[s.rpc.selectedGame]
+            ? `Game Spoof: ${SPOOF_GAMES[s.rpc.selectedGame].name} (${(s.rpc.platform || "ps5").toUpperCase()})`
+            : s.rpc.spoofEnabled && s.rpc.spoofType !== "none"
+                ? `${s.rpc.name || "Chrolo"} • Spoofing ${s.rpc.spoofType.toUpperCase()}`
+                : `${ACTIVITY_TYPES.find((t) => t.value === s.rpc.type)?.label || "Playing"} ${s.rpc.name || "Chrolo"}`;
+    return (common.React.createElement(ScrollView, { style: { flex: 1 }, contentContainerStyle: { paddingBottom: 32 } },
         common.React.createElement(View, { style: {
-                flexDirection: "row",
-                flexWrap: "wrap",
-                paddingHorizontal: 10,
-                paddingVertical: 10,
-                gap: 6,
-            } }, TABS.map((t) => {
+                margin: 12,
+                padding: 16,
+                borderRadius: 16,
+                backgroundColor: "#171A29",
+                borderWidth: 1,
+                borderColor: "rgba(88,101,242,0.45)",
+            } },
+            common.React.createElement(View, { style: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" } },
+                common.React.createElement(View, null,
+                    common.React.createElement(Text, { style: { color: "#FFFFFF", fontSize: 20, fontWeight: "800", letterSpacing: 0.4 } }, "CHROLO"),
+                    common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, marginTop: 2 } }, "Revenge Command & Automation Suite")),
+                common.React.createElement(StatusPill, { label: s.masterEnabled ? "ACTIVE" : "PAUSED", active: s.masterEnabled })),
+            common.React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 12 } },
+                common.React.createElement(StatusPill, { label: `AFK: ${s.afk.isOn ? "ON" : "OFF"}`, active: s.afk.isOn }),
+                common.React.createElement(StatusPill, { label: `RPC: ${s.rpc.enabled ? "ON" : "OFF"}`, active: s.rpc.enabled }),
+                common.React.createElement(StatusPill, { label: `AI: ${s.ai.global ? "GLOBAL" : "SCOPED"}`, active: s.ai.global }))),
+        common.React.createElement(ScrollView, { horizontal: true, showsHorizontalScrollIndicator: false, contentContainerStyle: { paddingHorizontal: 12, paddingBottom: 12, gap: 8 } }, TABS.map((t) => {
             const active = tab === t.key;
-            return (common.React.createElement(TouchableOpacity, { key: t.key, onPress: () => setTab(t.key), style: {
-                    paddingHorizontal: 12,
-                    paddingVertical: 7,
-                    borderRadius: 16,
-                    backgroundColor: active ? "#5865F2" : "rgba(128,128,128,0.22)",
+            return (common.React.createElement(TouchableOpacity, { key: t.key, activeOpacity: 0.8, onPress: () => setTab(t.key), style: {
+                    paddingHorizontal: 15,
+                    paddingVertical: 8,
+                    borderRadius: 20,
+                    backgroundColor: active ? COLORS.accent : COLORS.cardBg,
+                    borderWidth: 1,
+                    borderColor: active ? COLORS.accent : COLORS.cardBorder,
                 } },
-                common.React.createElement(Text, { style: { color: "#FFFFFF", fontWeight: active ? "700" : "500", fontSize: 12 } }, t.label)));
+                common.React.createElement(Text, { style: { color: active ? "#FFFFFF" : COLORS.muted, fontWeight: "700", fontSize: 13 } }, t.label)));
         })),
         tab === "general" && (common.React.createElement(common.React.Fragment, null,
-            common.React.createElement(FormSection, { title: "Core" },
-                common.React.createElement(FormSwitchRow, { label: "Enable Chrolo", subLabel: "Master switch for chat handlers, AFK, AI, and automations.", value: s.masterEnabled, onValueChange: (v) => {
+            common.React.createElement(SectionCard, { title: "Core Controls" },
+                common.React.createElement(ToggleRow, { label: "Enable Chrolo", subLabel: "Master switch for chat handlers, AFK, AI, and automations.", value: s.masterEnabled, onValueChange: (v) => {
                         s.masterEnabled = v;
+                        forceUpdate();
                     } }),
-                common.React.createElement(FormSwitchRow, { label: "Self-Only Chat Triggers", subLabel: "Only your own messages can trigger utilities (calc, currency, IP, IG/YT).", value: s.allowSelfOnly, onValueChange: (v) => {
+                common.React.createElement(ToggleRow, { label: "Self-Only Chat Triggers", subLabel: "Only your own messages can trigger chat utilities (calc, currency, IP, embeds).", value: s.allowSelfOnly, onValueChange: (v) => {
                         s.allowSelfOnly = v;
+                        forceUpdate();
                     } }),
-                common.React.createElement(FormSwitchRow, { label: "Enable Legacy Prefix Commands", subLabel: "Allows !ping, !say, and !<clipboard> in chat in addition to /chrolo-* slash commands.", value: s.utilities.chatPrefixCommands, onValueChange: (v) => {
+                common.React.createElement(ToggleRow, { label: "Legacy Prefix Commands", subLabel: "Allows !ping, !say, and !<clipboard> alongside /chrolo-* slash commands.", value: s.utilities.chatPrefixCommands, onValueChange: (v) => {
                         s.utilities.chatPrefixCommands = v;
+                        forceUpdate();
                     } }),
-                common.React.createElement(FormInput, { title: "Chat Prefix", value: s.prefix, placeholder: "!", onChange: (v) => {
-                        s.prefix = v || "!";
-                    } }),
-                !s.allowSelfOnly && (common.React.createElement(FormInput, { title: "Allowed User IDs (comma separated)", value: s.allowedUsers.join(", "), placeholder: "123456789012345678", onChange: (v) => {
-                        s.allowedUsers = parseCsvList(v);
-                    } }))),
-            common.React.createElement(FormSection, { title: "Chat Utilities" },
-                common.React.createElement(FormSwitchRow, { label: "Auto Calculator", subLabel: "Evaluate math expressions like 25*(4+2) sent in chat.", value: s.utilities.calculator, onValueChange: (v) => {
+                common.React.createElement(View, { style: { marginTop: 10 } },
+                    common.React.createElement(FieldInput, { label: "Chat Prefix", value: s.prefix, placeholder: "!", onChange: (v) => {
+                            s.prefix = v || "!";
+                        } }),
+                    !s.allowSelfOnly && (common.React.createElement(FieldInput, { label: "Allowed User IDs (comma separated)", value: s.allowedUsers.join(", "), placeholder: "123456789012345678", onChange: (v) => {
+                            s.allowedUsers = parseCsvList(v);
+                        } })))),
+            common.React.createElement(SectionCard, { title: "Chat Utilities", accent: "#00A8FC" },
+                common.React.createElement(ToggleRow, { label: "Auto Calculator", subLabel: "Evaluates math expressions like 25*(4+2) in chat.", value: s.utilities.calculator, onValueChange: (v) => {
                         s.utilities.calculator = v;
+                        forceUpdate();
                     } }),
-                common.React.createElement(FormSwitchRow, { label: "Currency Converter", subLabel: "Convert phrases like '10 usd to inr' or '0.5 btc in usd'.", value: s.utilities.currency, onValueChange: (v) => {
+                common.React.createElement(ToggleRow, { label: "Currency Converter", subLabel: "Converts phrases like '10 usd to inr' or '0.5 btc in usd'.", value: s.utilities.currency, onValueChange: (v) => {
                         s.utilities.currency = v;
+                        forceUpdate();
                     } }),
-                common.React.createElement(FormSwitchRow, { label: "IP Lookup", subLabel: "Reply to 'ip 1.1.1.1' with geolocation details.", value: s.utilities.ip, onValueChange: (v) => {
+                common.React.createElement(ToggleRow, { label: "IP Lookup", subLabel: "Replies to 'ip 1.1.1.1' with geolocation details.", value: s.utilities.ip, onValueChange: (v) => {
                         s.utilities.ip = v;
+                        forceUpdate();
                     } }),
-                common.React.createElement(FormSwitchRow, { label: "Instagram Embed Fix", subLabel: "Reply with kkinstagram.com links for Instagram posts/reels.", value: s.utilities.igFix, onValueChange: (v) => {
+                common.React.createElement(ToggleRow, { label: "Instagram Embed Fix", subLabel: "Replies with kkinstagram.com links for Instagram posts/reels.", value: s.utilities.igFix, onValueChange: (v) => {
                         s.utilities.igFix = v;
+                        forceUpdate();
                     } }),
-                common.React.createElement(FormSwitchRow, { label: "YouTube Embed Fix", subLabel: "Reply with koutube.com links for YouTube URLs.", value: s.utilities.ytFix, onValueChange: (v) => {
+                common.React.createElement(ToggleRow, { label: "YouTube Embed Fix", subLabel: "Replies with koutube.com links for YouTube URLs.", value: s.utilities.ytFix, onValueChange: (v) => {
                         s.utilities.ytFix = v;
+                        forceUpdate();
                     } })),
-            common.React.createElement(FormSection, { title: "AFK Mode" },
-                common.React.createElement(FormSwitchRow, { label: "AFK Auto-Reply", subLabel: "Automatically reply when mentioned or DMed (5 min cooldown per user).", value: s.afk.isOn, onValueChange: (v) => {
+            common.React.createElement(SectionCard, { title: "AFK Mode & Mention Logs", accent: COLORS.amber },
+                common.React.createElement(ToggleRow, { label: "AFK Auto-Reply", subLabel: "Auto-reply when mentioned or DMed (5 min cooldown per user).", value: s.afk.isOn, accent: COLORS.amber, onValueChange: (v) => {
                         s.afk.isOn = v;
                         if (v)
                             s.afk.startTime = Date.now();
+                        forceUpdate();
                     } }),
-                common.React.createElement(FormInput, { title: "AFK Reason", value: s.afk.reason, placeholder: "I'm currently AFK.", onChange: (v) => {
-                        s.afk.reason = v;
-                    } }),
-                common.React.createElement(FormSwitchRow, { label: "Log Mentions & DMs", subLabel: `Stored logs: ${s.afk.logs.length}/50`, value: s.afk.logsEnabled, onValueChange: (v) => {
+                common.React.createElement(ToggleRow, { label: "Log Mentions & DMs", subLabel: `Stored logs: ${s.afk.logs.length}/50`, value: s.afk.logsEnabled, onValueChange: (v) => {
                         s.afk.logsEnabled = v;
+                        forceUpdate();
                     } }),
+                common.React.createElement(View, { style: { marginTop: 10 } },
+                    common.React.createElement(FieldInput, { label: "AFK Reason", value: s.afk.reason, placeholder: "I'm currently AFK.", onChange: (v) => {
+                            s.afk.reason = v;
+                        } })),
                 s.afk.logs.length > 0 && (common.React.createElement(common.React.Fragment, null,
-                    common.React.createElement(View, { style: { paddingHorizontal: 16, paddingVertical: 6 } },
-                        common.React.createElement(components.Codeblock, null, s.afk.logs
-                            .slice(0, 8)
-                            .map((l) => `[${l.time}] ${l.user} (${l.guild}/#${l.channel}): ${l.content}`)
-                            .join("\n"))),
-                    common.React.createElement(ActionButton, { title: "Clear AFK Logs", danger: true, onPress: () => {
+                    common.React.createElement(components.Codeblock, null, s.afk.logs
+                        .slice(0, 8)
+                        .map((l) => `[${l.time}] ${l.user} (${l.guild}/#${l.channel}): ${l.content}`)
+                        .join("\n")),
+                    common.React.createElement(ActionButton, { title: "Clear AFK Logs", color: COLORS.danger, onPress: () => {
                             s.afk.logs = [];
+                            forceUpdate();
                             toasts.showToast("AFK logs cleared");
                         } })))))),
-        tab === "ai" && (common.React.createElement(common.React.Fragment, null,
-            common.React.createElement(FormSection, { title: "AI Auto-Reply" },
-                common.React.createElement(FormSwitchRow, { label: "Global AI Mode", subLabel: "Reply to incoming messages everywhere (use cautiously).", value: s.ai.global, onValueChange: (v) => {
-                        s.ai.global = v;
-                    } }),
-                common.React.createElement(FormSwitchRow, { label: "Disable Reply Ping", subLabel: "Send AI responses without replying/pinging the user.", value: s.ai.disablePing, onValueChange: (v) => {
-                        s.ai.disablePing = v;
-                    } }),
-                common.React.createElement(FormInput, { title: "AI Name", value: s.ai.aiName, onChange: (v) => {
-                        s.ai.aiName = v;
-                    } }),
-                common.React.createElement(FormInput, { title: "Personality", value: s.ai.personality, onChange: (v) => {
-                        s.ai.personality = v;
-                    } }),
-                common.React.createElement(FormInput, { title: "Backstory", value: s.ai.backstory, onChange: (v) => {
-                        s.ai.backstory = v;
-                    } }),
-                common.React.createElement(FormInput, { title: "Rules", value: s.ai.rules, onChange: (v) => {
-                        s.ai.rules = v;
-                    } })),
-            common.React.createElement(FormSection, { title: "Targeting (Comma-Separated IDs)" },
-                common.React.createElement(FormInput, { title: "Enabled Channels (Mention)", value: s.ai.enabledChannels.join(", "), placeholder: "Channel IDs...", onChange: (v) => {
-                        s.ai.enabledChannels = parseCsvList(v);
-                    } }),
-                common.React.createElement(FormInput, { title: "Free-Will Channels (Always Reply)", value: s.ai.freeWillChannels.join(", "), placeholder: "Channel IDs...", onChange: (v) => {
-                        s.ai.freeWillChannels = parseCsvList(v);
-                    } }),
-                common.React.createElement(FormInput, { title: "Enabled Servers (Mention)", value: s.ai.enabledServers.join(", "), placeholder: "Guild IDs...", onChange: (v) => {
-                        s.ai.enabledServers = parseCsvList(v);
-                    } }),
-                common.React.createElement(FormInput, { title: "DM User IDs", value: s.ai.dmUsers.join(", "), placeholder: "User IDs...", onChange: (v) => {
-                        s.ai.dmUsers = parseCsvList(v);
-                    } }),
-                common.React.createElement(FormInput, { title: "Blocked User IDs", value: s.ai.blockedUsers.join(", "), placeholder: "User IDs...", onChange: (v) => {
-                        s.ai.blockedUsers = parseCsvList(v);
-                    } })),
-            common.React.createElement(FormSection, { title: "Providers & Keys" },
-                common.React.createElement(FormInput, { title: "Chat Completions Endpoint", value: s.ai.endpoint, onChange: (v) => {
-                        s.ai.endpoint = v;
-                    } }),
-                common.React.createElement(FormInput, { title: "Chat Model", value: s.ai.model, onChange: (v) => {
-                        s.ai.model = v;
-                    } }),
-                common.React.createElement(FormInput, { title: "Chat API Key (optional)", value: s.ai.apiKey, placeholder: "Bearer token if required", onChange: (v) => {
-                        s.ai.apiKey = v;
-                    } }),
-                common.React.createElement(FormInput, { title: "Nvidia SD3 API Key (/chrolo-img)", value: s.ai.nvidiaApiKey, placeholder: "nvapi-...", onChange: (v) => {
-                        s.ai.nvidiaApiKey = v;
-                    } }),
-                common.React.createElement(ActionButton, { title: "Clear AI Chat History", danger: true, onPress: () => {
-                        s.ai.history = {};
-                        toasts.showToast("AI conversation history cleared");
-                    } })))),
         tab === "rpc" && (common.React.createElement(common.React.Fragment, null,
-            common.React.createElement(FormSection, { title: "Rich Presence" },
-                common.React.createElement(FormSwitchRow, { label: "Enable Custom RPC", subLabel: "Dispatches LOCAL_ACTIVITY_UPDATE inside Discord.", value: s.rpc.enabled, onValueChange: (v) => {
+            common.React.createElement(SectionCard, { title: "Rich Presence Status", subtitle: rpcSummary, accent: COLORS.green },
+                common.React.createElement(ToggleRow, { label: "Enable RPC", subLabel: "Broadcasts Rich Presence via Discord LOCAL_ACTIVITY_UPDATE.", value: s.rpc.enabled, accent: COLORS.green, onValueChange: (v) => {
                         s.rpc.enabled = v;
                         if (v)
                             startRpcLoop();
@@ -2179,68 +2459,254 @@ function Settings() {
                             stopRpcLoop();
                             clearRpc();
                         }
+                        forceUpdate();
                     } }),
-                common.React.createElement(FormSwitchRow, { label: "Game Spoofing Mode", subLabel: `Active game: ${s.rpc.selectedGame}`, value: s.rpc.gameSpoofing, onValueChange: (v) => {
-                        s.rpc.gameSpoofing = v;
-                        if (s.rpc.enabled)
-                            applyRpc();
-                    } }),
-                s.rpc.gameSpoofing ? (common.React.createElement(View, { style: { paddingHorizontal: 12, paddingVertical: 6 } }, Object.entries(SPOOF_GAMES).map(([key, g]) => (common.React.createElement(FormRow, { key: key, label: g.name, subLabel: s.rpc.selectedGame === key ? "Selected" : "Tap to select", onPress: () => {
-                        s.rpc.selectedGame = key;
-                        if (s.rpc.enabled)
-                            applyRpc();
-                        toasts.showToast(`Selected ${g.name}`);
-                    } }))))) : (common.React.createElement(common.React.Fragment, null,
-                    common.React.createElement(FormInput, { title: "Activity Name", value: s.rpc.name, onChange: (v) => {
+                common.React.createElement(View, { style: { marginTop: 10 } },
+                    common.React.createElement(ChipRow, { label: "Activity Type", options: ACTIVITY_TYPES, selected: s.rpc.type, onSelect: (val) => {
+                            s.rpc.type = val;
+                            forceUpdate();
+                            if (s.rpc.enabled)
+                                void applyRpc();
+                        } }),
+                    common.React.createElement(FieldInput, { label: "Name (Top Line)", value: s.rpc.name, placeholder: "Chrolo", onChange: (v) => {
                             s.rpc.name = v;
                         } }),
-                    common.React.createElement(FormInput, { title: "Application ID (optional)", value: s.rpc.applicationId, onChange: (v) => {
+                    common.React.createElement(FieldInput, { label: "Application ID (Optional)", value: s.rpc.applicationId, placeholder: "Leave empty for your user ID or spoof ID", onChange: (v) => {
                             s.rpc.applicationId = v;
                         } }),
-                    common.React.createElement(FormInput, { title: "Details", value: s.rpc.details, onChange: (v) => {
+                    common.React.createElement(FieldInput, { label: "Details (Second Line)", value: s.rpc.details, placeholder: "Preparing for battle", onChange: (v) => {
                             s.rpc.details = v;
                         } }),
-                    common.React.createElement(FormInput, { title: "State", value: s.rpc.state, onChange: (v) => {
+                    common.React.createElement(FieldInput, { label: "State (Third Line)", value: s.rpc.state, placeholder: "Level 99", onChange: (v) => {
                             s.rpc.state = v;
-                        } }),
-                    common.React.createElement(FormInput, { title: "Large Image URL / Asset Key", value: s.rpc.largeImage, onChange: (v) => {
-                            s.rpc.largeImage = v;
-                        } }),
-                    common.React.createElement(FormInput, { title: "Button 1 Label", value: s.rpc.button1Text, onChange: (v) => {
-                            s.rpc.button1Text = v;
-                        } }),
-                    common.React.createElement(FormInput, { title: "Button 1 URL", value: s.rpc.button1Url, onChange: (v) => {
-                            s.rpc.button1Url = v;
                         } }))),
-                common.React.createElement(ActionButton, { title: "Apply RPC Now", onPress: () => {
+            common.React.createElement(SectionCard, { title: "Platform & App Spoofing", subtitle: "Displays PlayStation 5 (PS5 tag) or Crunchyroll app badges on your RPC.", accent: "#0070D1" },
+                common.React.createElement(ToggleRow, { label: "Enable App / Platform Spoofing", subLabel: "Overrides Application ID & sets platform tag when PlayStation is chosen.", value: s.rpc.spoofEnabled, accent: "#0070D1", onValueChange: (v) => {
+                        s.rpc.spoofEnabled = v;
+                        if (v && s.rpc.spoofType === "none") {
+                            s.rpc.spoofType = "playstation";
+                            s.rpc.platform = "ps5";
+                        }
+                        forceUpdate();
+                        if (s.rpc.enabled)
+                            void applyRpc();
+                    } }),
+                common.React.createElement(View, { style: { flexDirection: "row", gap: 8, marginTop: 10, marginBottom: 12 } }, ["playstation", "crunchyroll"].map((key) => {
+                    const app = SPOOF_APPS[key];
+                    const active = s.rpc.spoofEnabled && s.rpc.spoofType === key;
+                    return (common.React.createElement(TouchableOpacity, { key: key, activeOpacity: 0.8, onPress: () => {
+                            s.rpc.spoofEnabled = true;
+                            s.rpc.spoofType = key;
+                            if (key === "playstation")
+                                s.rpc.platform = "ps5";
+                            else if (s.rpc.platform === "ps5")
+                                s.rpc.platform = "";
+                            forceUpdate();
+                            if (s.rpc.enabled)
+                                void applyRpc();
+                            toasts.showToast(`Selected ${app.name}`);
+                        }, style: {
+                            flex: 1,
+                            alignItems: "center",
+                            paddingVertical: 12,
+                            paddingHorizontal: 8,
+                            borderRadius: 12,
+                            backgroundColor: active ? "rgba(0,112,209,0.22)" : COLORS.inputBg,
+                            borderWidth: 1.5,
+                            borderColor: active ? "#0070D1" : COLORS.inputBorder,
+                        } },
+                        common.React.createElement(Image, { source: { uri: app.icon }, style: { width: 34, height: 34, borderRadius: 8, marginBottom: 6 } }),
+                        common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "700" } }, app.name),
+                        common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 10, marginTop: 2 } }, key === "playstation" ? "Adds PS5 Tag" : "App Override")));
+                })),
+                common.React.createElement(ChipRow, { label: "Platform Tag (activity.platform)", options: PLATFORM_TAGS, selected: s.rpc.platform || "", onSelect: (val) => {
+                        s.rpc.platform = val;
+                        forceUpdate();
+                        if (s.rpc.enabled)
+                            void applyRpc();
+                    } })),
+            common.React.createElement(SectionCard, { title: "Game Spoofing", subtitle: "Overrides custom fields above with a native game presence + PS5 tag.", accent: "#FF6B81" },
+                common.React.createElement(ToggleRow, { label: "Enable Game Spoofing", subLabel: s.rpc.gameSpoofing && SPOOF_GAMES[s.rpc.selectedGame]
+                        ? `Active: ${SPOOF_GAMES[s.rpc.selectedGame].name}`
+                        : "Select a game preset below", value: s.rpc.gameSpoofing, accent: "#FF6B81", onValueChange: (v) => {
+                        s.rpc.gameSpoofing = v;
+                        if (v)
+                            s.rpc.epochGameTimestamp = Date.now();
+                        forceUpdate();
+                        if (s.rpc.enabled)
+                            void applyRpc();
+                    } }),
+                common.React.createElement(View, { style: {
+                        flexDirection: "row",
+                        flexWrap: "wrap",
+                        gap: 8,
+                        marginTop: 10,
+                        opacity: s.rpc.gameSpoofing ? 1 : 0.65,
+                    } }, Object.entries(SPOOF_GAMES).map(([key, g]) => {
+                    const active = s.rpc.selectedGame === key;
+                    return (common.React.createElement(TouchableOpacity, { key: key, activeOpacity: 0.8, onPress: () => {
+                            s.rpc.gameSpoofing = true;
+                            s.rpc.selectedGame = key;
+                            s.rpc.epochGameTimestamp = Date.now();
+                            forceUpdate();
+                            if (s.rpc.enabled)
+                                void applyRpc();
+                            toasts.showToast(`Game Spoof: ${g.name}`);
+                        }, style: {
+                            width: "48%",
+                            flexDirection: "row",
+                            alignItems: "center",
+                            padding: 9,
+                            borderRadius: 10,
+                            backgroundColor: active ? "rgba(255,107,129,0.18)" : COLORS.inputBg,
+                            borderWidth: 1.5,
+                            borderColor: active ? "#FF6B81" : COLORS.inputBorder,
+                        } },
+                        common.React.createElement(Image, { source: { uri: g.img }, style: { width: 28, height: 28, borderRadius: 6, marginRight: 8 } }),
+                        common.React.createElement(View, { style: { flex: 1 } },
+                            common.React.createElement(Text, { numberOfLines: 1, style: { color: COLORS.text, fontSize: 12, fontWeight: "700" } }, g.name),
+                            common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 10 } }, "PS5"))));
+                }))),
+            common.React.createElement(SectionCard, { title: "Time & Progress Bar (Spotify Style)", accent: "#1DB954" },
+                common.React.createElement(ToggleRow, { label: "Enable Progress Bar", subLabel: "Shows elapsed / total duration progress bar on your activity.", value: s.rpc.enableProgressBar, accent: "#1DB954", onValueChange: (v) => {
+                        s.rpc.enableProgressBar = v;
+                        forceUpdate();
+                    } }),
+                common.React.createElement(View, { style: { marginTop: 10 } },
+                    common.React.createElement(FieldInput, { label: "Start Elapsed Offset (0 = now)", value: String(s.rpc.startOffsetVal || ""), placeholder: "e.g. 5", keyboardType: "numeric", onChange: (v) => {
+                            s.rpc.startOffsetVal = parseInt(v, 10) || 0;
+                        } }),
+                    common.React.createElement(ChipRow, { label: "Start Unit", options: [
+                            { value: "minute", label: "Minutes" },
+                            { value: "hour", label: "Hours" },
+                            { value: "day", label: "Days" },
+                        ], selected: s.rpc.startOffsetUnit, onSelect: (val) => {
+                            s.rpc.startOffsetUnit = val;
+                            forceUpdate();
+                        } }),
+                    s.rpc.enableProgressBar && (common.React.createElement(common.React.Fragment, null,
+                        common.React.createElement(FieldInput, { label: "Total Duration (End Time)", value: String(s.rpc.endDurationVal || ""), placeholder: "e.g. 10", keyboardType: "numeric", onChange: (v) => {
+                                s.rpc.endDurationVal = parseInt(v, 10) || 0;
+                            } }),
+                        common.React.createElement(ChipRow, { label: "Duration Unit", options: [
+                                { value: "minute", label: "Minutes" },
+                                { value: "hour", label: "Hours" },
+                                { value: "day", label: "Days" },
+                            ], selected: s.rpc.endDurationUnit, onSelect: (val) => {
+                                s.rpc.endDurationUnit = val;
+                                forceUpdate();
+                            } }))))),
+            common.React.createElement(SectionCard, { title: "Images & Interactive Buttons" },
+                common.React.createElement(FieldInput, { label: "Large Image URL or Asset Key", value: s.rpc.largeImage, placeholder: "https://...", onChange: (v) => {
+                        s.rpc.largeImage = v;
+                    } }),
+                common.React.createElement(FieldInput, { label: "Large Image Tooltip", value: s.rpc.largeText, placeholder: "Hover text for large image", onChange: (v) => {
+                        s.rpc.largeText = v;
+                    } }),
+                common.React.createElement(FieldInput, { label: "Small Image URL or Asset Key", value: s.rpc.smallImage, placeholder: "https://...", onChange: (v) => {
+                        s.rpc.smallImage = v;
+                    } }),
+                common.React.createElement(FieldInput, { label: "Small Image Tooltip", value: s.rpc.smallText, placeholder: "Hover text for small image", onChange: (v) => {
+                        s.rpc.smallText = v;
+                    } }),
+                common.React.createElement(FieldInput, { label: "Button 1 Label", value: s.rpc.button1Text, placeholder: "Visit Website", onChange: (v) => {
+                        s.rpc.button1Text = v;
+                    } }),
+                common.React.createElement(FieldInput, { label: "Button 1 URL", value: s.rpc.button1Url, placeholder: "https://...", onChange: (v) => {
+                        s.rpc.button1Url = v;
+                    } }),
+                common.React.createElement(FieldInput, { label: "Button 2 Label", value: s.rpc.button2Text, placeholder: "Join Server", onChange: (v) => {
+                        s.rpc.button2Text = v;
+                    } }),
+                common.React.createElement(FieldInput, { label: "Button 2 URL", value: s.rpc.button2Url, placeholder: "https://...", onChange: (v) => {
+                        s.rpc.button2Url = v;
+                    } }),
+                common.React.createElement(ActionButton, { title: "Apply & Save RPC", color: COLORS.green, onPress: () => {
                         s.rpc.enabled = true;
                         startRpcLoop();
-                        applyRpc();
+                        void applyRpc();
+                        forceUpdate();
                         toasts.showToast("RPC applied");
                     } }),
-                common.React.createElement(ActionButton, { title: "Clear RPC", danger: true, onPress: () => {
+                common.React.createElement(ActionButton, { title: "Clear RPC", color: COLORS.danger, onPress: () => {
                         s.rpc.enabled = false;
                         stopRpcLoop();
                         clearRpc();
+                        forceUpdate();
                         toasts.showToast("RPC cleared");
                     } })))),
-        tab === "tools" && (common.React.createElement(common.React.Fragment, null,
-            common.React.createElement(FormSection, { title: "Discord Quest Auto-Completer" },
-                common.React.createElement(FormRow, { label: "Status", subLabel: questRunner.running ? "Running..." : "Idle" }),
-                common.React.createElement(ActionButton, { title: questRunner.running ? "Quest Runner Active..." : "Start Active Quests", onPress: () => {
-                        if (!questRunner.running)
-                            questRunner.runAllValid();
+        tab === "ai" && (common.React.createElement(common.React.Fragment, null,
+            common.React.createElement(SectionCard, { title: "AI Persona & Behavior", accent: "#A855F7" },
+                common.React.createElement(ToggleRow, { label: "Global AI Mode", subLabel: "Reply to incoming messages everywhere.", value: s.ai.global, accent: "#A855F7", onValueChange: (v) => {
+                        s.ai.global = v;
+                        forceUpdate();
                     } }),
-                common.React.createElement(ActionButton, { title: "Stop Quest Runner", danger: true, onPress: () => questRunner.stopAll() }),
-                questRunner.logs.length > 0 && (common.React.createElement(View, { style: { paddingHorizontal: 16, paddingBottom: 8 } },
+                common.React.createElement(ToggleRow, { label: "Disable Reply Ping", subLabel: "Send AI responses without replying/pinging the user.", value: s.ai.disablePing, onValueChange: (v) => {
+                        s.ai.disablePing = v;
+                        forceUpdate();
+                    } }),
+                common.React.createElement(View, { style: { marginTop: 10 } },
+                    common.React.createElement(FieldInput, { label: "AI Name", value: s.ai.aiName, onChange: (v) => {
+                            s.ai.aiName = v;
+                        } }),
+                    common.React.createElement(FieldInput, { label: "Personality", value: s.ai.personality, multiline: true, onChange: (v) => {
+                            s.ai.personality = v;
+                        } }),
+                    common.React.createElement(FieldInput, { label: "Backstory", value: s.ai.backstory, multiline: true, onChange: (v) => {
+                            s.ai.backstory = v;
+                        } }),
+                    common.React.createElement(FieldInput, { label: "Rules", value: s.ai.rules, multiline: true, onChange: (v) => {
+                            s.ai.rules = v;
+                        } }))),
+            common.React.createElement(SectionCard, { title: "Targeting (Comma-Separated IDs)" },
+                common.React.createElement(FieldInput, { label: "Enabled Channels (Mention)", value: s.ai.enabledChannels.join(", "), placeholder: "Channel IDs...", onChange: (v) => {
+                        s.ai.enabledChannels = parseCsvList(v);
+                    } }),
+                common.React.createElement(FieldInput, { label: "Free-Will Channels (Always Reply)", value: s.ai.freeWillChannels.join(", "), placeholder: "Channel IDs...", onChange: (v) => {
+                        s.ai.freeWillChannels = parseCsvList(v);
+                    } }),
+                common.React.createElement(FieldInput, { label: "Enabled Servers (Mention)", value: s.ai.enabledServers.join(", "), placeholder: "Guild IDs...", onChange: (v) => {
+                        s.ai.enabledServers = parseCsvList(v);
+                    } }),
+                common.React.createElement(FieldInput, { label: "DM User IDs", value: s.ai.dmUsers.join(", "), placeholder: "User IDs...", onChange: (v) => {
+                        s.ai.dmUsers = parseCsvList(v);
+                    } }),
+                common.React.createElement(FieldInput, { label: "Blocked User IDs", value: s.ai.blockedUsers.join(", "), placeholder: "User IDs...", onChange: (v) => {
+                        s.ai.blockedUsers = parseCsvList(v);
+                    } })),
+            common.React.createElement(SectionCard, { title: "AI Providers & API Keys" },
+                common.React.createElement(FieldInput, { label: "Chat Completions Endpoint", value: s.ai.endpoint, onChange: (v) => {
+                        s.ai.endpoint = v;
+                    } }),
+                common.React.createElement(FieldInput, { label: "Chat Model", value: s.ai.model, onChange: (v) => {
+                        s.ai.model = v;
+                    } }),
+                common.React.createElement(FieldInput, { label: "Chat API Key (optional)", value: s.ai.apiKey, placeholder: "Bearer token if required", onChange: (v) => {
+                        s.ai.apiKey = v;
+                    } }),
+                common.React.createElement(FieldInput, { label: "Nvidia SD3 API Key (/chrolo-img)", value: s.ai.nvidiaApiKey, placeholder: "nvapi-...", onChange: (v) => {
+                        s.ai.nvidiaApiKey = v;
+                    } }),
+                common.React.createElement(ActionButton, { title: "Clear AI Chat History", color: COLORS.danger, onPress: () => {
+                        s.ai.history = {};
+                        toasts.showToast("AI conversation history cleared");
+                    } })))),
+        tab === "tools" && (common.React.createElement(common.React.Fragment, null,
+            common.React.createElement(SectionCard, { title: "Discord Quest Auto-Completer", subtitle: `Status: ${questRunner.running ? "Running..." : "Idle"}`, accent: COLORS.green },
+                common.React.createElement(ActionButton, { title: questRunner.running ? "Quest Runner Active..." : "Start Active Quests", color: COLORS.green, onPress: () => {
+                        if (!questRunner.running)
+                            void questRunner.runAllValid();
+                    } }),
+                common.React.createElement(ActionButton, { title: "Stop Quest Runner", color: COLORS.danger, onPress: () => questRunner.stopAll() }),
+                questRunner.logs.length > 0 && (common.React.createElement(View, { style: { marginTop: 10 } },
                     common.React.createElement(components.Codeblock, null, questRunner.logs.slice(0, 12).join("\n"))))),
-            common.React.createElement(FormSection, { title: "Server Cloner" },
-                common.React.createElement(FormInput, { title: "Source Guild ID", value: cloneSrc, placeholder: "Guild ID to copy from", onChange: setCloneSrc }),
-                common.React.createElement(FormInput, { title: "Target Guild ID", value: cloneDst, placeholder: "Guild ID to overwrite", onChange: setCloneDst }),
-                common.React.createElement(FormSwitchRow, { label: "Delete Existing Target Channels", value: cloneDelCh, onValueChange: setCloneDelCh }),
-                common.React.createElement(FormSwitchRow, { label: "Delete Existing Target Roles", value: cloneDelRoles, onValueChange: setCloneDelRoles }),
-                common.React.createElement(FormSwitchRow, { label: "Clone Emojis", value: cloneEmojis, onValueChange: setCloneEmojis }),
-                common.React.createElement(FormSwitchRow, { label: "Clone Server Name & Icon", value: cloneInfo, onValueChange: setCloneInfo }),
+            common.React.createElement(SectionCard, { title: "Server Cloner", accent: "#F97316" },
+                common.React.createElement(FieldInput, { label: "Source Guild ID", value: cloneSrc, placeholder: "Guild ID to copy from", onChange: setCloneSrc }),
+                common.React.createElement(FieldInput, { label: "Target Guild ID", value: cloneDst, placeholder: "Guild ID to overwrite", onChange: setCloneDst }),
+                common.React.createElement(ToggleRow, { label: "Delete Existing Target Channels", value: cloneDelCh, onValueChange: setCloneDelCh }),
+                common.React.createElement(ToggleRow, { label: "Delete Existing Target Roles", value: cloneDelRoles, onValueChange: setCloneDelRoles }),
+                common.React.createElement(ToggleRow, { label: "Clone Emojis", value: cloneEmojis, onValueChange: setCloneEmojis }),
+                common.React.createElement(ToggleRow, { label: "Clone Server Name & Icon", value: cloneInfo, onValueChange: setCloneInfo }),
                 common.React.createElement(ActionButton, { title: serverCloner.running ? "Cloning in Progress..." : "Start Server Clone", onPress: () => {
                         if (!cloneSrc.trim() || !cloneDst.trim()) {
                             toasts.showToast("Enter both Source and Target Guild IDs");
@@ -2256,31 +2722,35 @@ function Settings() {
                             .then((msg) => toasts.showToast(msg))
                             .catch((e) => toasts.showToast(`Clone failed: ${e?.message || e}`));
                     } }),
-                common.React.createElement(ActionButton, { title: "Stop Cloner", danger: true, onPress: () => serverCloner.stop() }),
-                serverCloner.logs.length > 0 && (common.React.createElement(View, { style: { paddingHorizontal: 16, paddingBottom: 8 } },
+                common.React.createElement(ActionButton, { title: "Stop Cloner", color: COLORS.danger, onPress: () => serverCloner.stop() }),
+                serverCloner.logs.length > 0 && (common.React.createElement(View, { style: { marginTop: 10 } },
                     common.React.createElement(components.Codeblock, null, serverCloner.logs.slice(0, 15).join("\n"))))))),
         tab === "auto" && (common.React.createElement(common.React.Fragment, null,
-            common.React.createElement(FormSection, { title: "Clipboard Snippets (/chrolo-clip)" },
-                common.React.createElement(FormInput, { title: "Trigger Key", value: clipKey, placeholder: "e.g. rules", onChange: setClipKey }),
-                common.React.createElement(FormInput, { title: "Response Text", value: clipVal, placeholder: "Text to send...", onChange: setClipVal }),
+            common.React.createElement(SectionCard, { title: "Clipboard Snippets (/chrolo-clip)" },
+                common.React.createElement(FieldInput, { label: "Trigger Key", value: clipKey, placeholder: "e.g. rules", onChange: setClipKey }),
+                common.React.createElement(FieldInput, { label: "Response Text", value: clipVal, placeholder: "Text to send...", multiline: true, onChange: setClipVal }),
                 common.React.createElement(ActionButton, { title: "Save Clipboard Snippet", onPress: () => {
                         if (!clipKey.trim() || !clipVal.trim())
                             return;
                         s.clipboard.triggers[clipKey.trim()] = clipVal;
                         setClipKey("");
                         setClipVal("");
+                        forceUpdate();
                         toasts.showToast("Snippet saved");
                     } }),
-                Object.entries(s.clipboard.triggers).map(([k, v]) => (common.React.createElement(FormRow, { key: k, label: k, subLabel: `${String(v).slice(0, 60)} (tap to delete)`, onPress: () => {
+                Object.entries(s.clipboard.triggers).map(([k, v]) => (common.React.createElement(ListItemRow, { key: k, title: k, subtitle: `${String(v).slice(0, 60)} (tap to delete)`, onPress: () => {
                         delete s.clipboard.triggers[k];
+                        forceUpdate();
                         toasts.showToast(`Deleted ${k}`);
                     } })))),
-            common.React.createElement(FormSection, { title: "Auto-Reactions" },
-                common.React.createElement(FormSwitchRow, { label: "Global Auto-Reactions", value: s.reactions.global, onValueChange: (v) => {
+            common.React.createElement(SectionCard, { title: "Auto-Reactions", accent: COLORS.amber },
+                common.React.createElement(ToggleRow, { label: "Global Auto-Reactions", value: s.reactions.global, accent: COLORS.amber, onValueChange: (v) => {
                         s.reactions.global = v;
+                        forceUpdate();
                     } }),
-                common.React.createElement(FormInput, { title: "Text Trigger (or User ID)", value: reactTrigger, placeholder: "keyword or user ID", onChange: setReactTrigger }),
-                common.React.createElement(FormInput, { title: "Emoji (unicode or <:name:id>)", value: reactEmoji, placeholder: "\uD83D\uDD25", onChange: setReactEmoji }),
+                common.React.createElement(View, { style: { marginTop: 10 } },
+                    common.React.createElement(FieldInput, { label: "Text Trigger (or User ID)", value: reactTrigger, placeholder: "keyword or user ID", onChange: setReactTrigger }),
+                    common.React.createElement(FieldInput, { label: "Emoji (unicode or <:name:id>)", value: reactEmoji, placeholder: "\uD83D\uDD25", onChange: setReactEmoji })),
                 common.React.createElement(ActionButton, { title: "Add Text Reaction Trigger", onPress: () => {
                         if (!reactTrigger.trim() || !reactEmoji.trim())
                             return;
@@ -2289,9 +2759,10 @@ function Settings() {
                         s.reactions.textTriggers[reactTrigger.trim()] = list;
                         setReactTrigger("");
                         setReactEmoji("");
+                        forceUpdate();
                         toasts.showToast("Added text trigger");
                     } }),
-                common.React.createElement(ActionButton, { title: "Add User ID Reaction Trigger", onPress: () => {
+                common.React.createElement(ActionButton, { title: "Add User ID Reaction Trigger", color: "#3B82F6", onPress: () => {
                         if (!reactTrigger.trim() || !reactEmoji.trim())
                             return;
                         const list = s.reactions.userTriggers[reactTrigger.trim()] || [];
@@ -2299,18 +2770,21 @@ function Settings() {
                         s.reactions.userTriggers[reactTrigger.trim()] = list;
                         setReactTrigger("");
                         setReactEmoji("");
+                        forceUpdate();
                         toasts.showToast("Added user trigger");
                     } }),
-                Object.entries(s.reactions.textTriggers).map(([k, list]) => (common.React.createElement(FormRow, { key: `txt-${k}`, label: `Text: "${k}"`, subLabel: `${(list || []).join(" ")} (tap to remove)`, onPress: () => {
+                Object.entries(s.reactions.textTriggers).map(([k, list]) => (common.React.createElement(ListItemRow, { key: `txt-${k}`, title: `Text: "${k}"`, subtitle: `${(list || []).join(" ")} (tap to remove)`, onPress: () => {
                         delete s.reactions.textTriggers[k];
+                        forceUpdate();
                     } }))),
-                Object.entries(s.reactions.userTriggers).map(([k, list]) => (common.React.createElement(FormRow, { key: `usr-${k}`, label: `User: ${k}`, subLabel: `${(list || []).join(" ")} (tap to remove)`, onPress: () => {
+                Object.entries(s.reactions.userTriggers).map(([k, list]) => (common.React.createElement(ListItemRow, { key: `usr-${k}`, title: `User: ${k}`, subtitle: `${(list || []).join(" ")} (tap to remove)`, onPress: () => {
                         delete s.reactions.userTriggers[k];
+                        forceUpdate();
                     } })))),
-            common.React.createElement(FormSection, { title: "Auto-Message Timers" },
-                common.React.createElement(FormInput, { title: "Channel ID", value: autoCh, onChange: setAutoCh }),
-                common.React.createElement(FormInput, { title: "Message", value: autoMsgText, onChange: setAutoMsgText }),
-                common.React.createElement(FormInput, { title: "Interval (minutes)", value: autoInterval, onChange: setAutoInterval }),
+            common.React.createElement(SectionCard, { title: "Auto-Message Timers" },
+                common.React.createElement(FieldInput, { label: "Channel ID", value: autoCh, onChange: setAutoCh }),
+                common.React.createElement(FieldInput, { label: "Message", value: autoMsgText, multiline: true, onChange: setAutoMsgText }),
+                common.React.createElement(FieldInput, { label: "Interval (minutes)", value: autoInterval, keyboardType: "numeric", onChange: setAutoInterval }),
                 common.React.createElement(ActionButton, { title: "Add Repeating Message", onPress: () => {
                         const mins = parseInt(autoInterval, 10) || 30;
                         if (!autoCh.trim() || !autoMsgText.trim())
@@ -2324,16 +2798,18 @@ function Settings() {
                         });
                         syncSchedulers();
                         setAutoMsgText("");
+                        forceUpdate();
                         toasts.showToast("Auto-message scheduled");
                     } }),
-                s.autoMsg.map((item) => (common.React.createElement(FormRow, { key: item.id, label: `#${item.channelId} every ${item.interval} ${item.unit}(s)`, subLabel: `${item.message.slice(0, 50)} (tap to remove)`, onPress: () => {
+                s.autoMsg.map((item) => (common.React.createElement(ListItemRow, { key: item.id, title: `#${item.channelId} every ${item.interval} ${item.unit}(s)`, subtitle: `${item.message.slice(0, 50)} (tap to remove)`, onPress: () => {
                         s.autoMsg = s.autoMsg.filter((x) => x.id !== item.id);
                         syncSchedulers();
+                        forceUpdate();
                     } })))),
-            common.React.createElement(FormSection, { title: "Channel Mirror" },
-                common.React.createElement(FormInput, { title: "Source Channel ID", value: mirrorSrc, onChange: setMirrorSrc }),
-                common.React.createElement(FormInput, { title: "Target Channel ID (if no webhook)", value: mirrorDst, onChange: setMirrorDst }),
-                common.React.createElement(FormInput, { title: "Webhook URL (optional)", value: mirrorWebhook, onChange: setMirrorWebhook }),
+            common.React.createElement(SectionCard, { title: "Channel Mirror" },
+                common.React.createElement(FieldInput, { label: "Source Channel ID", value: mirrorSrc, onChange: setMirrorSrc }),
+                common.React.createElement(FieldInput, { label: "Target Channel ID (if no webhook)", value: mirrorDst, onChange: setMirrorDst }),
+                common.React.createElement(FieldInput, { label: "Webhook URL (optional)", value: mirrorWebhook, onChange: setMirrorWebhook }),
                 common.React.createElement(ActionButton, { title: "Save Mirror Rule", onPress: () => {
                         if (!mirrorSrc.trim() || (!mirrorDst.trim() && !mirrorWebhook.trim()))
                             return;
@@ -2346,15 +2822,17 @@ function Settings() {
                         setMirrorSrc("");
                         setMirrorDst("");
                         setMirrorWebhook("");
+                        forceUpdate();
                         toasts.showToast("Mirror added");
                     } }),
-                Object.entries(s.mirrors).map(([src, r]) => (common.React.createElement(FormRow, { key: src, label: `${src} -> ${r.mode === "webhook" ? "Webhook" : r.targetId}`, subLabel: "Tap to delete mirror", onPress: () => {
+                Object.entries(s.mirrors).map(([src, r]) => (common.React.createElement(ListItemRow, { key: src, title: `${src} -> ${r.mode === "webhook" ? "Webhook" : r.targetId}`, subtitle: "Tap to delete mirror", onPress: () => {
                         delete s.mirrors[src];
+                        forceUpdate();
                     } })))),
-            common.React.createElement(FormSection, { title: "Text Welcomer" },
-                common.React.createElement(FormInput, { title: "Guild ID", value: welcomeGuild, onChange: setWelcomeGuild }),
-                common.React.createElement(FormInput, { title: "Welcome Channel ID", value: welcomeCh, onChange: setWelcomeCh }),
-                common.React.createElement(FormInput, { title: "Message ({user}, {server}, {count})", value: welcomeText, onChange: setWelcomeText }),
+            common.React.createElement(SectionCard, { title: "Text Welcomer" },
+                common.React.createElement(FieldInput, { label: "Guild ID", value: welcomeGuild, onChange: setWelcomeGuild }),
+                common.React.createElement(FieldInput, { label: "Welcome Channel ID", value: welcomeCh, onChange: setWelcomeCh }),
+                common.React.createElement(FieldInput, { label: "Message ({user}, {server}, {count})", value: welcomeText, multiline: true, onChange: setWelcomeText }),
                 common.React.createElement(ActionButton, { title: "Save Welcomer", onPress: () => {
                         if (!welcomeGuild.trim() || !welcomeCh.trim())
                             return;
@@ -2362,12 +2840,13 @@ function Settings() {
                             channelId: welcomeCh.trim(),
                             textMessage: welcomeText,
                         };
+                        forceUpdate();
                         toasts.showToast("Welcomer saved");
                     } }),
-                Object.entries(s.welcomer).map(([gid, w]) => (common.React.createElement(FormRow, { key: gid, label: `Guild ${gid} -> #${w.channelId}`, subLabel: `${w.textMessage} (tap to remove)`, onPress: () => {
+                Object.entries(s.welcomer).map(([gid, w]) => (common.React.createElement(ListItemRow, { key: gid, title: `Guild ${gid} -> #${w.channelId}`, subtitle: `${w.textMessage} (tap to remove)`, onPress: () => {
                         delete s.welcomer[gid];
-                    } })))),
-            common.React.createElement(FormDivider, null)))));
+                        forceUpdate();
+                    } }))))))));
 }let unregisterCommands = [];
 let messageHandler = null;
 let memberAddHandler = null;
