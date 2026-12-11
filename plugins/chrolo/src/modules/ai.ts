@@ -147,33 +147,44 @@ async function fetchWithTimeout(url: string, init: RequestInit = {}, timeoutMs =
 }
 
 async function fetchWebsiteSnippets(urls: string[]): Promise<string> {
-    const parts: string[] = [];
-    for (const url of urls) {
-        try {
-            const res = await fetchWithTimeout(url, { headers: { Accept: "text/html,application/json,text/plain" } }, 5000);
-            if (!res.ok) continue;
-            const raw = await res.text();
-            const clean = stripHtml(raw).slice(0, 3500);
-            if (clean) {
-                parts.push(`[URL Content: ${url}]\n${clean}`);
+    const results = await Promise.all(
+        urls.map(async (url) => {
+            try {
+                const res = await fetchWithTimeout(
+                    url,
+                    { headers: { Accept: "text/html,application/json,text/plain" } },
+                    2500
+                );
+                if (!res.ok) return "";
+                const raw = await res.text();
+                const clean = stripHtml(raw).slice(0, 3000);
+                return clean ? `[URL Content: ${url}]\n${clean}` : "";
+            } catch {
+                return "";
             }
-        } catch {
-            // ignore unreachable URLs
-        }
-    }
-    return parts.join("\n\n");
+        })
+    );
+    return results.filter(Boolean).join("\n\n");
 }
 
 async function searchDuckDuckGo(query: string): Promise<string> {
     try {
         const cleanQuery = query.replace(/^!!\s*/, "").slice(0, 220);
-        const res = await fetchWithTimeout(
-            `https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&format=json&no_html=1&skip_disambig=1`,
-            {},
-            5000
-        );
-        if (res.ok) {
-            const data = await res.json();
+        const [instantRes, htmlRes] = await Promise.all([
+            fetchWithTimeout(
+                `https://api.duckduckgo.com/?q=${encodeURIComponent(cleanQuery)}&format=json&no_html=1&skip_disambig=1`,
+                {},
+                2500
+            ).catch(() => null),
+            fetchWithTimeout(
+                `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`,
+                {},
+                2500
+            ).catch(() => null),
+        ]);
+
+        if (instantRes?.ok) {
+            const data = await instantRes.json().catch(() => null);
             const snippets: string[] = [];
             if (data?.AbstractText) snippets.push(`Summary: ${data.AbstractText} (${data.AbstractURL || ""})`);
             if (Array.isArray(data?.RelatedTopics)) {
@@ -186,13 +197,7 @@ async function searchDuckDuckGo(query: string): Promise<string> {
             }
         }
 
-        // Fallback to DuckDuckGo HTML lite
-        const htmlRes = await fetchWithTimeout(
-            `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`,
-            {},
-            5000
-        );
-        if (!htmlRes.ok) return "";
+        if (!htmlRes?.ok) return "";
         const html = await htmlRes.text();
         const matches = [...html.matchAll(/class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi)]
             .slice(0, 4)
@@ -216,7 +221,7 @@ async function searchBrave(query: string, apiKey: string): Promise<string> {
                     "X-Subscription-Token": apiKey,
                 },
             },
-            5000
+            2500
         );
         if (!res.ok) return "";
         const data = await res.json();
@@ -306,12 +311,23 @@ async function invokeGemini(
     contents.push({ role: "user", parts: userParts });
 
     const useGrounding = enableSearch && !modelName.toLowerCase().includes("gemma");
+    const disableFastThinking =
+        spec.tier === "fast" &&
+        modelName.toLowerCase().includes("flash") &&
+        !modelName.toLowerCase().includes("pro");
 
-    const buildBody = (withTools: boolean): Record<string, any> => {
+    const buildBody = (withTools: boolean, withFastThinkingOff: boolean): Record<string, any> => {
+        const generationConfig: Record<string, any> = {
+            temperature: 0.9,
+            maxOutputTokens: spec.tier === "fast" ? 1024 : 4096,
+        };
+        if (withFastThinkingOff) {
+            generationConfig.thinkingConfig = { thinkingBudget: 0 };
+        }
         const body: Record<string, any> = {
             system_instruction: { parts: [{ text: systemPrompt }] },
             contents,
-            generationConfig: { temperature: 0.9, maxOutputTokens: 4096 },
+            generationConfig,
         };
         if (withTools) {
             body.tools = [{ google_search: {} }];
@@ -319,21 +335,31 @@ async function invokeGemini(
         return body;
     };
 
-    let res = await fetch(endpoint, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(buildBody(useGrounding)),
-    });
+    let res = await fetchWithTimeout(
+        endpoint,
+        {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(buildBody(useGrounding, disableFastThinking)),
+        },
+        15000
+    );
 
-    // If grounding triggers 400 or 429 (grounding quota exhausted), retry once without google_search
-    if (!res.ok && useGrounding && (res.status === 400 || res.status === 429)) {
+    // Retry cleanly if grounding or thinkingConfig isn't supported by the target Gemini model
+    if (!res.ok && (res.status === 400 || res.status === 429) && (useGrounding || disableFastThinking)) {
         const errText = await res.text().catch(() => "");
-        if (res.status === 429 || /tool|search|grounding/i.test(errText)) {
-            res = await fetch(endpoint, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(buildBody(false)),
-            });
+        if (res.status === 429 || /tool|search|grounding|thinking/i.test(errText)) {
+            const nextTools = useGrounding && !(res.status === 429 || /tool|search|grounding/i.test(errText));
+            const nextThinkOff = disableFastThinking && !/thinking/i.test(errText);
+            res = await fetchWithTimeout(
+                endpoint,
+                {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(buildBody(nextTools, nextThinkOff)),
+                },
+                15000
+            );
         } else {
             throw new Error(formatApiError("Gemini", res.status, errText));
         }
@@ -376,20 +402,24 @@ async function invokeAnthropic(
     }
     messages.push({ role: "user", content: userContent });
 
-    const res = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-            "Content-Type": "application/json",
-            "x-api-key": spec.apiKey,
-            "anthropic-version": "2023-06-01",
+    const res = await fetchWithTimeout(
+        endpoint,
+        {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json",
+                "x-api-key": spec.apiKey,
+                "anthropic-version": "2023-06-01",
+            },
+            body: JSON.stringify({
+                model: spec.modelId,
+                max_tokens: spec.tier === "fast" ? 1024 : 4096,
+                system: systemPrompt,
+                messages,
+            }),
         },
-        body: JSON.stringify({
-            model: spec.modelId,
-            max_tokens: 4096,
-            system: systemPrompt,
-            messages,
-        }),
-    });
+        15000
+    );
 
     if (!res.ok) {
         const err = await res.text().catch(() => "");
@@ -438,16 +468,20 @@ async function invokeOpenAiCompat(
         headers.Authorization = `Bearer ${spec.apiKey}`;
     }
 
-    const res = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-            model: spec.modelId,
-            messages,
-            temperature: 0.9,
-            max_tokens: 4096,
-        }),
-    });
+    const res = await fetchWithTimeout(
+        endpoint,
+        {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+                model: spec.modelId,
+                messages,
+                temperature: 0.9,
+                max_tokens: spec.tier === "fast" ? 1024 : 4096,
+            }),
+        },
+        15000
+    );
 
     if (!res.ok) {
         const err = await res.text().catch(() => "");
@@ -503,28 +537,28 @@ export async function generateAiReplyDetailed(
 
     const cleanPrompt = rawPrompt.trim().replace(/^!!\s*/, "");
 
-    // Gather tool & context enrichments
+    // Gather tool & context enrichments concurrently
     const extraContext: string[] = [];
     if (options.replyContext) {
         extraContext.push(options.replyContext);
     }
-    if (cfg.enableWebsiteTools) {
-        const urls = extractUrls(cleanPrompt);
-        if (urls.length > 0) {
-            const siteText = await fetchWebsiteSnippets(urls);
-            if (siteText) extraContext.push(siteText);
-        }
-    }
-    const shouldSearch = Boolean(options.forceWebSearch) || (needsWebSearch(cleanPrompt) && (cfg.enableBraveSearch || cfg.enableDuckDuckGo));
-    if (shouldSearch) {
-        if (cfg.enableBraveSearch && cfg.braveApiKey) {
-            const braveRes = await searchBrave(cleanPrompt, cfg.braveApiKey);
-            if (braveRes) extraContext.push(braveRes);
-        } else if (cfg.enableDuckDuckGo) {
-            const ddgRes = await searchDuckDuckGo(cleanPrompt);
-            if (ddgRes) extraContext.push(ddgRes);
-        }
-    }
+    const urls = cfg.enableWebsiteTools ? extractUrls(cleanPrompt) : [];
+    const shouldSearch =
+        Boolean(options.forceWebSearch) ||
+        (needsWebSearch(cleanPrompt) && (cfg.enableBraveSearch || cfg.enableDuckDuckGo));
+
+    const [siteText, searchText] = await Promise.all([
+        urls.length > 0 ? fetchWebsiteSnippets(urls) : Promise.resolve(""),
+        shouldSearch
+            ? cfg.enableBraveSearch && cfg.braveApiKey
+                ? searchBrave(cleanPrompt, cfg.braveApiKey)
+                : cfg.enableDuckDuckGo
+                  ? searchDuckDuckGo(cleanPrompt)
+                  : Promise.resolve("")
+            : Promise.resolve(""),
+    ]);
+    if (siteText) extraContext.push(siteText);
+    if (searchText) extraContext.push(searchText);
 
     const systemLines = [
         `Name: ${cfg.aiName}`,
@@ -750,7 +784,7 @@ async function processAiDispatch(
         }
     }
 
-    await sendTyping(channelId);
+    void sendTyping(channelId);
     try {
         const reply = await generateAiReply(authorId, combinedText, {
             imageUrls,
