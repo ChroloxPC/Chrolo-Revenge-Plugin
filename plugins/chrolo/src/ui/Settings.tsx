@@ -1095,6 +1095,16 @@ export default function Settings() {
                             }}
                         />
                         <ToggleRow
+                            label="Free OpenCode Fallback"
+                            subLabel="If Fast & Deep hit 429/quota limits, fall back to free OpenCode model."
+                            value={s.ai.fallbackToFree}
+                            accent="#EC4899"
+                            onValueChange={(v) => {
+                                s.ai.fallbackToFree = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <ToggleRow
                             label="Show Model Badge in Replies"
                             subLabel="Appends subtle [fast/deep: provider:model] footer."
                             value={s.ai.showModelBadge}
@@ -1253,7 +1263,7 @@ export default function Settings() {
                         )}
                         <ToggleRow
                             label="Gemini Google Search Grounding"
-                            subLabel="Enables built-in Google Search grounding when using Google Gemini."
+                            subLabel="Uses extra Gemini quota (may trigger 429 on free keys; DuckDuckGo search is already built-in)."
                             value={s.ai.geminiSearch}
                             accent="#06B6D4"
                             onValueChange={(v) => {

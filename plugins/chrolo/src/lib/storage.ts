@@ -80,6 +80,7 @@ export interface ChroloAiConfig {
     deepBaseUrl: string;
     autoRoute: boolean;
     fallbackOnError: boolean;
+    fallbackToFree: boolean;
     showModelBadge: boolean;
     enableContextualPrompt: boolean;
     enableReplyContext: boolean;
@@ -191,6 +192,7 @@ const DEFAULT_AI: ChroloAiConfig = {
     deepBaseUrl: "",
     autoRoute: true,
     fallbackOnError: true,
+    fallbackToFree: true,
     showModelBadge: false,
     enableContextualPrompt: true,
     enableReplyContext: true,
@@ -199,7 +201,7 @@ const DEFAULT_AI: ChroloAiConfig = {
     enableDuckDuckGo: true,
     enableBraveSearch: false,
     braveApiKey: "",
-    geminiSearch: true,
+    geminiSearch: false,
     enableBatching: false,
     batchWindowSec: 4,
     maxHistory: 10,

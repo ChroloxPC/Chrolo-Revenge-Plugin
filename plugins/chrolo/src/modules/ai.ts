@@ -257,6 +257,17 @@ function normalizeOpenAiEndpoint(rawBaseUrl: string): string {
     return `${clean}/chat/completions`;
 }
 
+function formatApiError(provider: string, status: number, rawText: string): string {
+    try {
+        const parsed = JSON.parse(rawText);
+        const msg = parsed?.error?.message || parsed?.message;
+        if (msg) return `${provider} ${status}: ${String(msg).slice(0, 160)}`;
+    } catch {
+        // plain text
+    }
+    return `${provider} HTTP ${status}: ${rawText.slice(0, 140)}`;
+}
+
 async function invokeGemini(
     spec: ResolvedModelSpec,
     systemPrompt: string,
@@ -314,22 +325,23 @@ async function invokeGemini(
         body: JSON.stringify(buildBody(useGrounding)),
     });
 
-    if (!res.ok && useGrounding && res.status === 400) {
+    // If grounding triggers 400 or 429 (grounding quota exhausted), retry once without google_search
+    if (!res.ok && useGrounding && (res.status === 400 || res.status === 429)) {
         const errText = await res.text().catch(() => "");
-        if (/tool|search|grounding/i.test(errText)) {
+        if (res.status === 429 || /tool|search|grounding/i.test(errText)) {
             res = await fetch(endpoint, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(buildBody(false)),
             });
         } else {
-            throw new Error(`Gemini HTTP 400: ${errText.slice(0, 140)}`);
+            throw new Error(formatApiError("Gemini", res.status, errText));
         }
     }
 
     if (!res.ok) {
         const err = await res.text().catch(() => "");
-        throw new Error(`Gemini HTTP ${res.status}: ${err.slice(0, 140)}`);
+        throw new Error(formatApiError("Gemini", res.status, err));
     }
     const data = await res.json();
     const parts = data?.candidates?.[0]?.content?.parts || [];
@@ -381,7 +393,7 @@ async function invokeAnthropic(
 
     if (!res.ok) {
         const err = await res.text().catch(() => "");
-        throw new Error(`Anthropic HTTP ${res.status}: ${err.slice(0, 140)}`);
+        throw new Error(formatApiError("Anthropic", res.status, err));
     }
     const data = await res.json();
     const blocks = Array.isArray(data?.content) ? data.content : [];
@@ -439,7 +451,7 @@ async function invokeOpenAiCompat(
 
     if (!res.ok) {
         const err = await res.text().catch(() => "");
-        throw new Error(`${spec.provider} HTTP ${res.status}: ${err.slice(0, 140)}`);
+        throw new Error(formatApiError(spec.provider, res.status, err));
     }
     const data = await res.json();
     const raw = data?.choices?.[0]?.message?.content || "";
@@ -539,12 +551,44 @@ export async function generateAiReplyDetailed(
 
     try {
         text = await callSpec(primary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
-    } catch (primaryErr) {
-        if (cfg.fallbackOnError && secondary) {
-            text = await callSpec(secondary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
-            usedSpec = secondary;
-            usedFallback = true;
-        } else {
+    } catch (primaryErr: any) {
+        const canTrySecondary =
+            cfg.fallbackOnError &&
+            secondary &&
+            (secondary.provider !== primary.provider || secondary.modelId !== primary.modelId);
+
+        let fallbackDone = false;
+        if (canTrySecondary && secondary) {
+            try {
+                text = await callSpec(secondary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
+                usedSpec = secondary;
+                usedFallback = true;
+                fallbackDone = true;
+            } catch {
+                // continue to free fallback if enabled
+            }
+        }
+
+        if (!fallbackDone && cfg.fallbackToFree && primary.provider !== "opencode") {
+            const freeSpec: ResolvedModelSpec = {
+                tier: primary.tier,
+                provider: "opencode",
+                modelId: "deepseek-v4-flash-free",
+                apiKey: "",
+                baseUrl: "https://opencode.ai/zen/v1",
+            };
+            try {
+                text = await callSpec(freeSpec, systemPrompt, history, finalUserPrompt, [], false);
+                usedSpec = freeSpec;
+                usedFallback = true;
+                fallbackDone = true;
+                showToast(`Primary AI failed (${String(primaryErr?.message || "").slice(0, 45)}), used free fallback`);
+            } catch {
+                throw primaryErr;
+            }
+        }
+
+        if (!fallbackDone) {
             throw primaryErr;
         }
     }

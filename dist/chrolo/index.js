@@ -176,6 +176,7 @@ function delay(ms) {
     deepBaseUrl: "",
     autoRoute: true,
     fallbackOnError: true,
+    fallbackToFree: true,
     showModelBadge: false,
     enableContextualPrompt: true,
     enableReplyContext: true,
@@ -184,7 +185,7 @@ function delay(ms) {
     enableDuckDuckGo: true,
     enableBraveSearch: false,
     braveApiKey: "",
-    geminiSearch: true,
+    geminiSearch: false,
     enableBatching: false,
     batchWindowSec: 4,
     maxHistory: 10,
@@ -786,6 +787,18 @@ function normalizeOpenAiEndpoint(rawBaseUrl) {
         return `${clean}/v1/chat/completions`;
     return `${clean}/chat/completions`;
 }
+function formatApiError(provider, status, rawText) {
+    try {
+        const parsed = JSON.parse(rawText);
+        const msg = parsed?.error?.message || parsed?.message;
+        if (msg)
+            return `${provider} ${status}: ${String(msg).slice(0, 160)}`;
+    }
+    catch {
+        // plain text
+    }
+    return `${provider} HTTP ${status}: ${rawText.slice(0, 140)}`;
+}
 async function invokeGemini(spec, systemPrompt, history, userPrompt, imageUrls, enableSearch) {
     if (!spec.apiKey) {
         throw new Error(`API key is required for Google Gemini (${spec.tier}).`);
@@ -834,9 +847,10 @@ async function invokeGemini(spec, systemPrompt, history, userPrompt, imageUrls, 
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(buildBody(useGrounding)),
     });
-    if (!res.ok && useGrounding && res.status === 400) {
+    // If grounding triggers 400 or 429 (grounding quota exhausted), retry once without google_search
+    if (!res.ok && useGrounding && (res.status === 400 || res.status === 429)) {
         const errText = await res.text().catch(() => "");
-        if (/tool|search|grounding/i.test(errText)) {
+        if (res.status === 429 || /tool|search|grounding/i.test(errText)) {
             res = await fetch(endpoint, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -844,12 +858,12 @@ async function invokeGemini(spec, systemPrompt, history, userPrompt, imageUrls, 
             });
         }
         else {
-            throw new Error(`Gemini HTTP 400: ${errText.slice(0, 140)}`);
+            throw new Error(formatApiError("Gemini", res.status, errText));
         }
     }
     if (!res.ok) {
         const err = await res.text().catch(() => "");
-        throw new Error(`Gemini HTTP ${res.status}: ${err.slice(0, 140)}`);
+        throw new Error(formatApiError("Gemini", res.status, err));
     }
     const data = await res.json();
     const parts = data?.candidates?.[0]?.content?.parts || [];
@@ -891,7 +905,7 @@ async function invokeAnthropic(spec, systemPrompt, history, userPrompt, imageUrl
     });
     if (!res.ok) {
         const err = await res.text().catch(() => "");
-        throw new Error(`Anthropic HTTP ${res.status}: ${err.slice(0, 140)}`);
+        throw new Error(formatApiError("Anthropic", res.status, err));
     }
     const data = await res.json();
     const blocks = Array.isArray(data?.content) ? data.content : [];
@@ -936,7 +950,7 @@ async function invokeOpenAiCompat(spec, systemPrompt, history, userPrompt, image
     });
     if (!res.ok) {
         const err = await res.text().catch(() => "");
-        throw new Error(`${spec.provider} HTTP ${res.status}: ${err.slice(0, 140)}`);
+        throw new Error(formatApiError(spec.provider, res.status, err));
     }
     const data = await res.json();
     const raw = data?.choices?.[0]?.message?.content || "";
@@ -1018,12 +1032,41 @@ async function generateAiReplyDetailed(userId, rawPrompt, options = {}) {
         text = await callSpec(primary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
     }
     catch (primaryErr) {
-        if (cfg.fallbackOnError && secondary) {
-            text = await callSpec(secondary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
-            usedSpec = secondary;
-            usedFallback = true;
+        const canTrySecondary = cfg.fallbackOnError &&
+            secondary &&
+            (secondary.provider !== primary.provider || secondary.modelId !== primary.modelId);
+        let fallbackDone = false;
+        if (canTrySecondary && secondary) {
+            try {
+                text = await callSpec(secondary, systemPrompt, history, finalUserPrompt, imageUrls, cfg.geminiSearch);
+                usedSpec = secondary;
+                usedFallback = true;
+                fallbackDone = true;
+            }
+            catch {
+                // continue to free fallback if enabled
+            }
         }
-        else {
+        if (!fallbackDone && cfg.fallbackToFree && primary.provider !== "opencode") {
+            const freeSpec = {
+                tier: primary.tier,
+                provider: "opencode",
+                modelId: "deepseek-v4-flash-free",
+                apiKey: "",
+                baseUrl: "https://opencode.ai/zen/v1",
+            };
+            try {
+                text = await callSpec(freeSpec, systemPrompt, history, finalUserPrompt, [], false);
+                usedSpec = freeSpec;
+                usedFallback = true;
+                fallbackDone = true;
+                toasts.showToast(`Primary AI failed (${String(primaryErr?.message || "").slice(0, 45)}), used free fallback`);
+            }
+            catch {
+                throw primaryErr;
+            }
+        }
+        if (!fallbackDone) {
             throw primaryErr;
         }
     }
@@ -3552,6 +3595,10 @@ function Settings() {
                         s.ai.fallbackOnError = v;
                         forceUpdate();
                     } }),
+                common.React.createElement(ToggleRow, { label: "Free OpenCode Fallback", subLabel: "If Fast & Deep hit 429/quota limits, fall back to free OpenCode model.", value: s.ai.fallbackToFree, accent: "#EC4899", onValueChange: (v) => {
+                        s.ai.fallbackToFree = v;
+                        forceUpdate();
+                    } }),
                 common.React.createElement(ToggleRow, { label: "Show Model Badge in Replies", subLabel: "Appends subtle [fast/deep: provider:model] footer.", value: s.ai.showModelBadge, onValueChange: (v) => {
                         s.ai.showModelBadge = v;
                         forceUpdate();
@@ -3625,7 +3672,7 @@ function Settings() {
                     common.React.createElement(FieldInput, { label: "Brave Search API Key", value: s.ai.braveApiKey, placeholder: "BSA...", onChange: (v) => {
                             s.ai.braveApiKey = v;
                         } }))),
-                common.React.createElement(ToggleRow, { label: "Gemini Google Search Grounding", subLabel: "Enables built-in Google Search grounding when using Google Gemini.", value: s.ai.geminiSearch, accent: "#06B6D4", onValueChange: (v) => {
+                common.React.createElement(ToggleRow, { label: "Gemini Google Search Grounding", subLabel: "Uses extra Gemini quota (may trigger 429 on free keys; DuckDuckGo search is already built-in).", value: s.ai.geminiSearch, accent: "#06B6D4", onValueChange: (v) => {
                         s.ai.geminiSearch = v;
                         forceUpdate();
                     } }),
