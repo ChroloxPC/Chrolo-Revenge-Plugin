@@ -16,7 +16,7 @@ import {
 import { questRunner } from "../modules/quests";
 import { serverCloner } from "../modules/cloner";
 import { syncSchedulers } from "../modules/automation";
-import { AI_PROVIDERS, discoverModels, testAiTier, testModelEntry } from "../modules/ai";
+import { AI_PROVIDERS, discoverModels, pickPreferredModel, testAiTier, testModelEntry } from "../modules/ai";
 
 const { ScrollView, View, Text, TouchableOpacity, TextInput, Image, Animated } = ReactNative;
 
@@ -709,11 +709,11 @@ export default function Settings() {
             });
             added++;
         }
-        if (tier === "fast" && !s.ai.fastModel?.trim() && modelIds[0]) {
-            s.ai.fastModel = modelIds[0];
+        if (tier === "fast" && (!s.ai.fastModel?.trim() || (modelIds.length > 1 && !modelIds.includes(s.ai.fastModel.trim())))) {
+            s.ai.fastModel = pickPreferredModel("fast", modelIds);
         }
-        if (tier === "deep" && !s.ai.deepModel?.trim() && modelIds[0]) {
-            s.ai.deepModel = modelIds[0];
+        if (tier === "deep" && (!s.ai.deepModel?.trim() || (modelIds.length > 1 && !modelIds.includes(s.ai.deepModel.trim())))) {
+            s.ai.deepModel = pickPreferredModel("deep", modelIds);
         }
         forceUpdate();
         return added;

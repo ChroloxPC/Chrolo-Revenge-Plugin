@@ -20,7 +20,7 @@ export const AI_PROVIDERS: Array<{
     { id: "deepseek", label: "DeepSeek", defaultBaseUrl: "https://api.deepseek.com/v1", defaultModel: "deepseek-chat" },
     { id: "xai", label: "xAI Grok", defaultBaseUrl: "https://api.x.ai/v1", defaultModel: "grok-3-mini" },
     { id: "mistral", label: "Mistral", defaultBaseUrl: "https://api.mistral.ai/v1", defaultModel: "mistral-small-latest" },
-    { id: "nvidia", label: "Nvidia NIM", defaultBaseUrl: "https://integrate.api.nvidia.com/v1", defaultModel: "meta/llama-3.3-70b-instruct" },
+    { id: "nvidia", label: "Nvidia NIM", defaultBaseUrl: "https://integrate.api.nvidia.com/v1", defaultModel: "deepseek-ai/deepseek-v4-flash" },
     { id: "ollama", label: "Ollama / Local", defaultBaseUrl: "http://127.0.0.1:11434/v1", defaultModel: "llama3.2" },
     { id: "custom", label: "Custom URL", defaultBaseUrl: "", defaultModel: "" },
 ];
@@ -145,9 +145,17 @@ function resolveTierSpecs(tier: "fast" | "deep", rotate = false): ResolvedModelS
 
 function isChatCapableModelId(id: string): boolean {
     const lower = id.toLowerCase();
-    return !/(embedding|embed-|whisper|tts|dall-e|moderation|imagen|veo-|aqa|realtime|transcribe|robotics|computer-use)/.test(
+    return !/(embedding|embed-|whisper|tts|dall-e|moderation|imagen|veo-|aqa|realtime|transcribe|robotics|computer-use|rerank|guard|safety|shield|retriever|nemoretriever|ocr|parakeet|canary|riva|bge-|e5-)/.test(
         lower
     );
+}
+
+export function pickPreferredModel(tier: "fast" | "deep", modelIds: string[]): string {
+    if (modelIds.length === 0) return "";
+    const fastRe = /(flash|mini|nano|haiku|8b|7b|3b|lite|instant|fast|deepseek-v4-flash|gpt-4o-mini)/i;
+    const deepRe = /(pro|opus|sonnet|70b|72b|405b|r1|reasoning|deepseek-r1|gpt-4o(?!-mini)|o3|o1)/i;
+    const re = tier === "fast" ? fastRe : deepRe;
+    return modelIds.find((id) => re.test(id)) || modelIds[0];
 }
 
 export async function discoverModels(
@@ -758,6 +766,7 @@ export async function generateAiReplyDetailed(
             succeeded = true;
             break;
         } catch (err) {
+            if (isModelGoneError(err)) disableDeadModel(candidate);
             lastError = err;
         }
     }
@@ -771,6 +780,7 @@ export async function generateAiReplyDetailed(
                 succeeded = true;
                 break;
             } catch (err) {
+                if (isModelGoneError(err)) disableDeadModel(candidate);
                 lastError = err;
             }
         }
@@ -853,6 +863,23 @@ export async function testModelEntry(
     return `${spec.provider}:${spec.modelId} (${ms}ms): ${(reply || "OK").slice(0, 120)}`;
 }
 
+function disableDeadModel(spec: ResolvedModelSpec): void {
+    const cfg = getStorage().ai;
+    const pool = spec.tier === "fast" ? cfg.fastModels : cfg.deepModels;
+    if (Array.isArray(pool)) {
+        for (const item of pool) {
+            if (item.provider === spec.provider && item.modelId === spec.modelId) {
+                item.enabled = false;
+            }
+        }
+    }
+}
+
+function isModelGoneError(err: any): boolean {
+    const msg = String(err?.message || err || "");
+    return /\b(410|404)\b|end of life|deprecated|does not exist|not found/i.test(msg);
+}
+
 export async function testAiTier(tier: "fast" | "deep"): Promise<string> {
     const specs = resolveTierSpecs(tier, false);
     if (specs.length === 0) {
@@ -862,18 +889,47 @@ export async function testAiTier(tier: "fast" | "deep"): Promise<string> {
                 : "Fast Model ID is empty. Pick a Fast provider or enter a Fast Model ID."
         );
     }
-    const start = Date.now();
-    const spec = specs[0];
-    const reply = await callSpec(
-        spec,
-        "Reply briefly with 'OK' and your model name.",
-        [],
-        "Say OK to confirm connection.",
-        [],
-        false
-    );
-    const ms = Date.now() - start;
-    return `${spec.provider}:${spec.modelId} (${ms}ms): ${(reply || "OK").slice(0, 120)}`;
+
+    const skipped: string[] = [];
+    let lastErr: any = null;
+
+    for (const spec of specs) {
+        const start = Date.now();
+        try {
+            const reply = await callSpec(
+                spec,
+                "Reply briefly with 'OK' and your model name.",
+                [],
+                "Say OK to confirm connection.",
+                [],
+                false
+            );
+            const ms = Date.now() - start;
+            const cfg = getStorage().ai;
+            if (skipped.length > 0) {
+                // Promote working model to primary if primary was EOL/dead
+                if (tier === "fast" && skipped.includes(cfg.fastModel)) {
+                    cfg.fastProvider = spec.provider;
+                    cfg.fastModel = spec.modelId;
+                    cfg.fastBaseUrl = spec.baseUrl;
+                } else if (tier === "deep" && skipped.includes(cfg.deepModel)) {
+                    cfg.deepProvider = spec.provider;
+                    cfg.deepModel = spec.modelId;
+                    cfg.deepBaseUrl = spec.baseUrl;
+                }
+            }
+            const note = skipped.length > 0 ? ` (skipped ${skipped.length} dead/EOL)` : "";
+            return `${spec.provider}:${spec.modelId} (${ms}ms)${note}: ${(reply || "OK").slice(0, 110)}`;
+        } catch (err) {
+            lastErr = err;
+            skipped.push(spec.modelId);
+            if (isModelGoneError(err)) {
+                disableDeadModel(spec);
+            }
+        }
+    }
+
+    throw lastErr || new Error(`All ${tier} models failed.`);
 }
 
 export async function generateNvidiaImage(prompt: string, channelId: string): Promise<void> {
