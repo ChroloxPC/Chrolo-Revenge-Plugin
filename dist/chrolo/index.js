@@ -672,6 +672,10 @@ function resolveTierSpecs(tier, rotate = false) {
     }
     return specs;
 }
+function isChatCapableModelId(id) {
+    const lower = id.toLowerCase();
+    return !/(embedding|embed-|whisper|tts|dall-e|moderation|imagen|veo-|aqa|realtime|transcribe|robotics|computer-use)/.test(lower);
+}
 async function discoverModels(provider, rawBaseUrl, rawApiKey) {
     const meta = getProviderMeta(provider);
     const baseUrl = (rawBaseUrl.trim() || meta.defaultBaseUrl)
@@ -681,6 +685,11 @@ async function discoverModels(provider, rawBaseUrl, rawApiKey) {
     if (!baseUrl) {
         throw new Error(`Enter a Base URL for ${meta.label} first.`);
     }
+    const finalize = (rawList) => {
+        const unique = Array.from(new Set(rawList.filter(Boolean))).sort();
+        const chatOnly = unique.filter(isChatCapableModelId);
+        return chatOnly.length > 0 ? chatOnly : unique;
+    };
     // 1. Google Gemini native model list
     if (provider === "google" && baseUrl.includes("generativelanguage.googleapis.com") && !baseUrl.includes("/openai")) {
         if (!apiKey)
@@ -692,13 +701,12 @@ async function discoverModels(provider, rawBaseUrl, rawApiKey) {
         }
         const data = await res.json();
         const models = Array.isArray(data?.models) ? data.models : [];
-        return Array.from(new Set(models
+        return finalize(models
             .filter((m) => {
             const methods = m?.supportedGenerationMethods || [];
             return methods.length === 0 || methods.includes("generateContent");
         })
-            .map((m) => String(m?.name || "").replace(/^models\//i, ""))
-            .filter(Boolean))).sort();
+            .map((m) => String(m?.name || "").replace(/^models\//i, "")));
     }
     // 2. Anthropic native model list
     if (provider === "anthropic" && baseUrl.includes("api.anthropic.com")) {
@@ -717,7 +725,7 @@ async function discoverModels(provider, rawBaseUrl, rawApiKey) {
         }
         const data = await res.json();
         const list = Array.isArray(data?.data) ? data.data : [];
-        return Array.from(new Set(list.map((m) => String(m?.id || "")).filter(Boolean))).sort();
+        return finalize(list.map((m) => String(m?.id || "")));
     }
     // 3. OpenAI-compatible /models (with Ollama /api/tags fallback)
     const headers = { Accept: "application/json" };
@@ -734,7 +742,7 @@ async function discoverModels(provider, rawBaseUrl, rawApiKey) {
                 : Array.isArray(data)
                     ? data
                     : [];
-        const ids = Array.from(new Set(arr.map((m) => String(m?.id || m?.name || m || "")).filter(Boolean))).sort();
+        const ids = finalize(arr.map((m) => String(m?.id || m?.name || m || "")));
         if (ids.length > 0)
             return ids;
     }
@@ -745,7 +753,7 @@ async function discoverModels(provider, rawBaseUrl, rawApiKey) {
         if (tagRes.ok) {
             const tagData = await tagRes.json().catch(() => null);
             const models = Array.isArray(tagData?.models) ? tagData.models : [];
-            const names = Array.from(new Set(models.map((m) => String(m?.name || "")).filter(Boolean))).sort();
+            const names = finalize(models.map((m) => String(m?.name || "")));
             if (names.length > 0)
                 return names;
         }
@@ -3403,103 +3411,110 @@ function parseCsvList(raw) {
         .map((x) => x.trim())
         .filter(Boolean);
 }
-function ModelDiscoveryPanel({ tier, provider, baseUrl, apiKey, activeModel, onSelectActive, onAddToPool, }) {
+function ModelDiscoveryPanel({ tier, provider, baseUrl, apiKey, activeModel, onSelectActive, onAddAllToPool, }) {
     const [loading, setLoading] = common.React.useState(false);
     const [models, setModels] = common.React.useState([]);
+    const [showList, setShowList] = common.React.useState(false);
     const [filter, setFilter] = common.React.useState("");
     const [errMsg, setErrMsg] = common.React.useState("");
+    const runFetch = () => {
+        if (loading)
+            return;
+        setLoading(true);
+        setErrMsg("");
+        discoverModels(provider, baseUrl, apiKey)
+            .then((list) => {
+            setModels(list);
+            toasts.showToast(`Fetched ${list.length} available model(s)`);
+        })
+            .catch((e) => {
+            const msg = String(e?.message || e);
+            setErrMsg(msg);
+            toasts.showToast(msg.slice(0, 80));
+        })
+            .finally(() => setLoading(false));
+    };
     const filtered = models.filter((m) => !filter.trim() || m.toLowerCase().includes(filter.trim().toLowerCase()));
+    const tierLabel = tier === "fast" ? "Fast" : "Deep";
     return (common.React.createElement(View, { style: {
             backgroundColor: COLORS.inputBg,
             borderRadius: 12,
             borderWidth: 1,
             borderColor: COLORS.cardBorder,
-            padding: 10,
+            padding: 12,
             marginTop: 8,
             marginBottom: 8,
         } },
         common.React.createElement(View, { style: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6 } },
             common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "700" } },
                 "Model Discovery (",
-                tier === "fast" ? "Fast" : "Deep",
+                tierLabel,
                 ")"),
-            models.length > 0 && (common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 11 } },
-                models.length,
-                " found"))),
-        common.React.createElement(ActionButton, { title: loading ? "Fetching Models..." : "Fetch / Discover Models", color: "#0EA5E9", onPress: () => {
-                if (loading)
-                    return;
-                setLoading(true);
-                setErrMsg("");
-                discoverModels(provider, baseUrl, apiKey)
-                    .then((list) => {
-                    setModels(list);
-                    toasts.showToast(`Found ${list.length} model(s)`);
-                })
-                    .catch((e) => {
-                    const msg = String(e?.message || e);
-                    setErrMsg(msg);
-                    toasts.showToast(msg.slice(0, 80));
-                })
-                    .finally(() => setLoading(false));
-            } }),
+            models.length > 0 && (common.React.createElement(View, { style: { flexDirection: "row", alignItems: "center", gap: 8 } },
+                common.React.createElement(Text, { style: { color: "#57F287", fontSize: 11, fontWeight: "700" } },
+                    models.length,
+                    " ready"),
+                common.React.createElement(TouchableOpacity, { onPress: runFetch, style: {
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                        borderRadius: 10,
+                        backgroundColor: "rgba(14,165,233,0.22)",
+                        borderWidth: 1,
+                        borderColor: "#0EA5E9",
+                    } },
+                    common.React.createElement(Text, { style: { color: "#38BDF8", fontSize: 11, fontWeight: "700" } }, loading ? "Refreshing..." : "Refresh"))))),
+        models.length === 0 ? (common.React.createElement(ActionButton, { title: loading ? "Fetching Available Models..." : "Fetch Available Models", color: "#0EA5E9", onPress: runFetch })) : (common.React.createElement(common.React.Fragment, null,
+            common.React.createElement(ActionButton, { title: `Add All ${models.length} Available Models to ${tierLabel} Pool`, color: "#23A55A", onPress: () => {
+                    const added = onAddAllToPool(models);
+                    toasts.showToast(added > 0
+                        ? `Added ${added} model(s) to ${tierLabel} pool`
+                        : `All ${models.length} models already in ${tierLabel} pool`);
+                } }),
+            common.React.createElement(TouchableOpacity, { onPress: () => setShowList(!showList), style: { alignItems: "center", paddingTop: 8, paddingBottom: 2 } },
+                common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "600" } }, showList ? "Hide Model List ▲" : `Pick Individual Model (${models.length}) ▼`)))),
         errMsg ? (common.React.createElement(Text, { style: { color: "#F87171", fontSize: 11, marginTop: 6 } }, errMsg)) : null,
-        models.length > 0 && (common.React.createElement(View, { style: { marginTop: 8 } },
-            common.React.createElement(FieldInput, { label: "Filter Discovered Models", value: filter, placeholder: "Search e.g. flash, gpt, claude, llama...", onChange: setFilter }),
-            common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 11, marginBottom: 6 } },
-                "Tap model to set active \u2022 Tap + to add to ",
-                tier,
-                " pool:"),
-            common.React.createElement(View, { style: { gap: 6 } },
-                filtered.slice(0, 30).map((m) => {
-                    const isActive = activeModel === m;
-                    return (common.React.createElement(View, { key: m, style: {
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: 6,
-                        } },
-                        common.React.createElement(TouchableOpacity, { onPress: () => {
-                                onSelectActive(m);
-                                toasts.showToast(`Selected ${m}`);
-                            }, style: {
-                                flex: 1,
-                                paddingHorizontal: 10,
-                                paddingVertical: 7,
-                                borderRadius: 8,
-                                backgroundColor: isActive ? COLORS.accentSoft : COLORS.cardBg,
-                                borderWidth: 1,
-                                borderColor: isActive ? COLORS.accent : COLORS.cardBorder,
-                            } },
-                            common.React.createElement(Text, { numberOfLines: 1, style: { color: isActive ? "#FFFFFF" : COLORS.text, fontSize: 12, fontWeight: "600" } }, m)),
-                        common.React.createElement(TouchableOpacity, { onPress: () => {
-                                onAddToPool(m);
-                                toasts.showToast(`Added ${m} to ${tier} pool`);
-                            }, style: {
-                                paddingHorizontal: 10,
-                                paddingVertical: 7,
-                                borderRadius: 8,
-                                backgroundColor: "rgba(35,165,90,0.22)",
-                                borderWidth: 1,
-                                borderColor: COLORS.green,
-                            } },
-                            common.React.createElement(Text, { style: { color: "#57F287", fontSize: 12, fontWeight: "700" } }, "+ Pool"))));
-                }),
-                filtered.length > 30 && (common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 11 } },
-                    "Showing 30 of ",
-                    filtered.length,
-                    " matches \u2014 narrow filter above to see more.")))))));
+        models.length > 0 && showList && (common.React.createElement(View, { style: { marginTop: 8 } },
+            common.React.createElement(FieldInput, { label: "Filter Models", value: filter, placeholder: "Search e.g. flash, gpt, claude...", onChange: setFilter }),
+            common.React.createElement(View, { style: { gap: 6 } }, filtered.slice(0, 25).map((m) => {
+                const isActive = activeModel === m;
+                return (common.React.createElement(TouchableOpacity, { key: m, onPress: () => {
+                        onSelectActive(m);
+                        toasts.showToast(`Selected ${m}`);
+                    }, style: {
+                        paddingHorizontal: 10,
+                        paddingVertical: 8,
+                        borderRadius: 8,
+                        backgroundColor: isActive ? COLORS.accentSoft : COLORS.cardBg,
+                        borderWidth: 1,
+                        borderColor: isActive ? COLORS.accent : COLORS.cardBorder,
+                    } },
+                    common.React.createElement(Text, { numberOfLines: 1, style: { color: isActive ? "#FFFFFF" : COLORS.text, fontSize: 12, fontWeight: "600" } }, m)));
+            }))))));
 }
-function ConnectedModelsPanel({ tier, models, onAddCurrent, onToggle, onRemove, onTest, }) {
-    return (common.React.createElement(View, { style: { marginTop: 10 } },
-        common.React.createElement(ActionButton, { title: `+ Connect Current Model to ${tier === "fast" ? "Fast" : "Deep"} Pool (${models.length})`, color: "#23A55A", onPress: onAddCurrent }),
-        models.length > 0 && (common.React.createElement(View, { style: { marginTop: 8, gap: 8 } },
-            common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "600" } },
-                "Connected ",
-                tier === "fast" ? "Fast" : "Deep",
-                " Models (",
-                models.filter((m) => m.enabled).length,
-                " active):"),
-            models.map((item) => (common.React.createElement(View, { key: item.id, style: {
+function ConnectedModelsPanel({ tier, models, onAddCurrent, onClearAll, onToggle, onRemove, onTest, }) {
+    const [expanded, setExpanded] = common.React.useState(false);
+    const tierLabel = tier === "fast" ? "Fast" : "Deep";
+    const activeCount = models.filter((m) => m.enabled).length;
+    const visibleModels = expanded ? models : models.slice(0, 4);
+    return (common.React.createElement(View, { style: { marginTop: 6 } },
+        common.React.createElement(ActionButton, { title: `+ Add Current Model to ${tierLabel} Pool`, color: "#5865F2", onPress: onAddCurrent }),
+        models.length > 0 && (common.React.createElement(View, { style: { marginTop: 10, gap: 8 } },
+            common.React.createElement(View, { style: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" } },
+                common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "700" } },
+                    tierLabel,
+                    " Pool: ",
+                    activeCount,
+                    "/",
+                    models.length,
+                    " active"),
+                common.React.createElement(TouchableOpacity, { onPress: onClearAll, style: {
+                        paddingHorizontal: 10,
+                        paddingVertical: 4,
+                        borderRadius: 8,
+                        backgroundColor: "rgba(218,55,60,0.22)",
+                    } },
+                    common.React.createElement(Text, { style: { color: "#F87171", fontSize: 11, fontWeight: "700" } }, "Clear Pool"))),
+            visibleModels.map((item) => (common.React.createElement(View, { key: item.id, style: {
                     backgroundColor: COLORS.inputBg,
                     borderRadius: 10,
                     borderWidth: 1,
@@ -3535,7 +3550,9 @@ function ConnectedModelsPanel({ tier, models, onAddCurrent, onToggle, onRemove, 
                             borderRadius: 8,
                             backgroundColor: "rgba(218,55,60,0.22)",
                         } },
-                        common.React.createElement(Text, { style: { color: "#F87171", fontSize: 11, fontWeight: "700" } }, "Remove"))))))))));
+                        common.React.createElement(Text, { style: { color: "#F87171", fontSize: 11, fontWeight: "700" } }, "Remove")))))),
+            models.length > 4 && (common.React.createElement(TouchableOpacity, { onPress: () => setExpanded(!expanded), style: { alignItems: "center", paddingVertical: 4 } },
+                common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "600" } }, expanded ? "Show Fewer ▲" : `Show All ${models.length} Connected Models ▼`)))))));
 }
 function Settings() {
     const s = storage.useProxy(getStorage());
@@ -3571,6 +3588,37 @@ function Settings() {
             unsubC();
         };
     }, []);
+    const appendModelsToPool = (tier, modelIds, provider, apiKey, baseUrl) => {
+        const pool = tier === "fast" ? s.ai.fastModels : s.ai.deepModels;
+        const existing = new Set(pool.map((m) => `${m.provider}|${m.modelId}|${m.baseUrl}|${m.apiKey}`));
+        let added = 0;
+        for (const modelId of modelIds) {
+            const trimmed = modelId.trim();
+            if (!trimmed)
+                continue;
+            const key = `${provider}|${trimmed}|${baseUrl}|${apiKey}`;
+            if (existing.has(key))
+                continue;
+            existing.add(key);
+            pool.push({
+                id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                provider,
+                modelId: trimmed,
+                apiKey,
+                baseUrl,
+                enabled: true,
+            });
+            added++;
+        }
+        if (tier === "fast" && !s.ai.fastModel?.trim() && modelIds[0]) {
+            s.ai.fastModel = modelIds[0];
+        }
+        if (tier === "deep" && !s.ai.deepModel?.trim() && modelIds[0]) {
+            s.ai.deepModel = modelIds[0];
+        }
+        forceUpdate();
+        return added;
+    };
     const rpcSummary = !s.rpc.enabled
         ? "RPC is currently off"
         : s.rpc.gameSpoofing && SPOOF_GAMES[s.rpc.selectedGame]
@@ -3887,32 +3935,20 @@ function Settings() {
                 common.React.createElement(ModelDiscoveryPanel, { tier: "fast", provider: s.ai.fastProvider, baseUrl: s.ai.fastBaseUrl, apiKey: s.ai.fastApiKey, activeModel: s.ai.fastModel, onSelectActive: (modelId) => {
                         s.ai.fastModel = modelId;
                         forceUpdate();
-                    }, onAddToPool: (modelId) => {
-                        s.ai.fastModels.push({
-                            id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                            provider: s.ai.fastProvider,
-                            modelId,
-                            apiKey: s.ai.fastApiKey,
-                            baseUrl: s.ai.fastBaseUrl,
-                            enabled: true,
-                        });
-                        forceUpdate();
-                    } }),
+                    }, onAddAllToPool: (modelIds) => appendModelsToPool("fast", modelIds, s.ai.fastProvider, s.ai.fastApiKey, s.ai.fastBaseUrl) }),
                 common.React.createElement(ConnectedModelsPanel, { tier: "fast", models: s.ai.fastModels, onAddCurrent: () => {
                         if (!s.ai.fastModel?.trim()) {
                             toasts.showToast("Enter a Fast Model ID first");
                             return;
                         }
-                        s.ai.fastModels.push({
-                            id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                            provider: s.ai.fastProvider,
-                            modelId: s.ai.fastModel.trim(),
-                            apiKey: s.ai.fastApiKey,
-                            baseUrl: s.ai.fastBaseUrl,
-                            enabled: true,
-                        });
+                        const added = appendModelsToPool("fast", [s.ai.fastModel.trim()], s.ai.fastProvider, s.ai.fastApiKey, s.ai.fastBaseUrl);
+                        toasts.showToast(added > 0
+                            ? `Added ${s.ai.fastModel.trim()} to Fast pool`
+                            : "Model already in Fast pool");
+                    }, onClearAll: () => {
+                        s.ai.fastModels = [];
                         forceUpdate();
-                        toasts.showToast(`Added ${s.ai.fastModel.trim()} to Fast pool`);
+                        toasts.showToast("Cleared Fast pool");
                     }, onToggle: (id) => {
                         const target = s.ai.fastModels.find((m) => m.id === id);
                         if (target)
@@ -3997,32 +4033,20 @@ function Settings() {
                     common.React.createElement(ModelDiscoveryPanel, { tier: "deep", provider: s.ai.deepProvider, baseUrl: s.ai.deepBaseUrl, apiKey: s.ai.deepApiKey || s.ai.fastApiKey, activeModel: s.ai.deepModel, onSelectActive: (modelId) => {
                             s.ai.deepModel = modelId;
                             forceUpdate();
-                        }, onAddToPool: (modelId) => {
-                            s.ai.deepModels.push({
-                                id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                                provider: s.ai.deepProvider,
-                                modelId,
-                                apiKey: s.ai.deepApiKey,
-                                baseUrl: s.ai.deepBaseUrl,
-                                enabled: true,
-                            });
-                            forceUpdate();
-                        } }),
+                        }, onAddAllToPool: (modelIds) => appendModelsToPool("deep", modelIds, s.ai.deepProvider, s.ai.deepApiKey, s.ai.deepBaseUrl) }),
                     common.React.createElement(ConnectedModelsPanel, { tier: "deep", models: s.ai.deepModels, onAddCurrent: () => {
                             if (!s.ai.deepModel?.trim()) {
                                 toasts.showToast("Enter a Deep Model ID first");
                                 return;
                             }
-                            s.ai.deepModels.push({
-                                id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-                                provider: s.ai.deepProvider,
-                                modelId: s.ai.deepModel.trim(),
-                                apiKey: s.ai.deepApiKey,
-                                baseUrl: s.ai.deepBaseUrl,
-                                enabled: true,
-                            });
+                            const added = appendModelsToPool("deep", [s.ai.deepModel.trim()], s.ai.deepProvider, s.ai.deepApiKey, s.ai.deepBaseUrl);
+                            toasts.showToast(added > 0
+                                ? `Added ${s.ai.deepModel.trim()} to Deep pool`
+                                : "Model already in Deep pool");
+                        }, onClearAll: () => {
+                            s.ai.deepModels = [];
                             forceUpdate();
-                            toasts.showToast(`Added ${s.ai.deepModel.trim()} to Deep pool`);
+                            toasts.showToast("Cleared Deep pool");
                         }, onToggle: (id) => {
                             const target = s.ai.deepModels.find((m) => m.id === id);
                             if (target)

@@ -143,6 +143,13 @@ function resolveTierSpecs(tier: "fast" | "deep", rotate = false): ResolvedModelS
     return specs;
 }
 
+function isChatCapableModelId(id: string): boolean {
+    const lower = id.toLowerCase();
+    return !/(embedding|embed-|whisper|tts|dall-e|moderation|imagen|veo-|aqa|realtime|transcribe|robotics|computer-use)/.test(
+        lower
+    );
+}
+
 export async function discoverModels(
     provider: AiProviderId,
     rawBaseUrl: string,
@@ -158,6 +165,12 @@ export async function discoverModels(
         throw new Error(`Enter a Base URL for ${meta.label} first.`);
     }
 
+    const finalize = (rawList: string[]): string[] => {
+        const unique = Array.from(new Set(rawList.filter(Boolean))).sort();
+        const chatOnly = unique.filter(isChatCapableModelId);
+        return chatOnly.length > 0 ? chatOnly : unique;
+    };
+
     // 1. Google Gemini native model list
     if (provider === "google" && baseUrl.includes("generativelanguage.googleapis.com") && !baseUrl.includes("/openai")) {
         if (!apiKey) throw new Error("Enter your Gemini API Key first to discover models.");
@@ -172,17 +185,14 @@ export async function discoverModels(
         }
         const data = await res.json();
         const models: any[] = Array.isArray(data?.models) ? data.models : [];
-        return Array.from(
-            new Set(
-                models
-                    .filter((m) => {
-                        const methods: string[] = m?.supportedGenerationMethods || [];
-                        return methods.length === 0 || methods.includes("generateContent");
-                    })
-                    .map((m) => String(m?.name || "").replace(/^models\//i, ""))
-                    .filter(Boolean)
-            )
-        ).sort();
+        return finalize(
+            models
+                .filter((m) => {
+                    const methods: string[] = m?.supportedGenerationMethods || [];
+                    return methods.length === 0 || methods.includes("generateContent");
+                })
+                .map((m) => String(m?.name || "").replace(/^models\//i, ""))
+        );
     }
 
     // 2. Anthropic native model list
@@ -205,7 +215,7 @@ export async function discoverModels(
         }
         const data = await res.json();
         const list: any[] = Array.isArray(data?.data) ? data.data : [];
-        return Array.from(new Set(list.map((m) => String(m?.id || "")).filter(Boolean))).sort();
+        return finalize(list.map((m) => String(m?.id || "")));
     }
 
     // 3. OpenAI-compatible /models (with Ollama /api/tags fallback)
@@ -224,9 +234,7 @@ export async function discoverModels(
               : Array.isArray(data)
                 ? data
                 : [];
-        const ids = Array.from(
-            new Set(arr.map((m) => String(m?.id || m?.name || m || "")).filter(Boolean))
-        ).sort();
+        const ids = finalize(arr.map((m) => String(m?.id || m?.name || m || "")));
         if (ids.length > 0) return ids;
     }
 
@@ -237,7 +245,7 @@ export async function discoverModels(
         if (tagRes.ok) {
             const tagData = await tagRes.json().catch(() => null);
             const models: any[] = Array.isArray(tagData?.models) ? tagData.models : [];
-            const names = Array.from(new Set(models.map((m) => String(m?.name || "")).filter(Boolean))).sort();
+            const names = finalize(models.map((m) => String(m?.name || "")));
             if (names.length > 0) return names;
         }
     }
