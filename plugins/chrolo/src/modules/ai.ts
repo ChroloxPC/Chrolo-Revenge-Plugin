@@ -1,7 +1,7 @@
 import { logger } from "@vendetta";
 import { showToast } from "@vendetta/ui/toasts";
 import { AiModelEndpoint, AiProviderId, getStorage } from "../lib/storage";
-import { getChannelStore, getCurrentUserId, getGuildStore, getRestAPI, sendChannelMessage, sendTyping } from "../lib/discord";
+import { getChannelStore, getCurrentUserId, getGuildStore, getRestAPI, sendChannelImage, sendChannelMessage, sendTyping } from "../lib/discord";
 
 const IGNORED_TYPES = new Set([1, 2, 3, 4, 5, 6]);
 
@@ -1034,67 +1034,197 @@ export async function testAiTier(tier: "fast" | "deep"): Promise<string> {
     throw new Error(lines.join(" | ") || `All ${tier} models failed.`);
 }
 
-export async function generateNvidiaImage(prompt: string, channelId: string): Promise<void> {
+export function extractImageGenerationPrompt(rawText: string): string | null {
+    let text = String(rawText || "")
+        .replace(/<@!?\d+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+    if (!text || text.startsWith("!!")) return null;
+
+    // Strip common conversational prefixes (no command prefix needed)
+    text = text
+        .replace(/^(?:(?:hey|hi|yo|ok|okay|bro|chrolo)[,:\s]+)+/i, "")
+        .replace(/^(?:(?:please|plz|can\s+you|could\s+you|would\s+you|will\s+you|i\s+want\s+you\s+to|try\s+to)\s+)+/i, "")
+        .trim();
+
+    let match = text.match(
+        /^(?:create|generate|make|draw|paint|render|design|sketch|produce|show\s+me)\s+(?:me\s+)?(?:an?\s+|some\s+)?(?:image|picture|pic|photo|photograph|artwork|art|illustration|wallpaper|logo|avatar|drawing|portrait|scene)\s*(?:of|for|about|showing|depicting|with|featuring|where)?\s*[:\-]?\s*(.+)$/i
+    );
+    if (!match) {
+        match = text.match(/^(?:image|picture|pic|artwork)\s+(?:of|for)\s*[:\-]?\s*(.+)$/i);
+    }
+    if (!match) {
+        const imagineMatch = text.match(/^(?:imagine|visualize|envision)\s+(?:me\s+)?(.+)$/i);
+        if (imagineMatch) {
+            const candidate = imagineMatch[1].trim();
+            // Skip non-visual rhetorical uses like "imagine if...", "imagine that...", "imagine how..."
+            if (
+                !/^(?:if|that|how|what|why|when|where|whether|someone|nobody|everyone|not|having|being|living|going|doing|saying|thinking)\b/i.test(
+                    candidate
+                )
+            ) {
+                match = imagineMatch;
+            }
+        }
+    }
+    if (!match) {
+        const drawMatch = text.match(/^(?:draw|sketch|paint)\s+(?:me\s+)?(.+)$/i);
+        if (drawMatch && !/^(?:a\s+)?(?:conclusion|attention|card|line\s+between|comparisons?)\b/i.test(drawMatch[1].trim())) {
+            match = drawMatch;
+        }
+    }
+    if (!match) return null;
+
+    const prompt = match[1]
+        .replace(/\s+(?:please|plz|for\s+me|in\s+chat|right\s+now|rn)[.!?]*$/i, "")
+        .replace(/^[:"'\s]+|[:"'\s]+$/g, "")
+        .trim();
+
+    return prompt.length >= 2 ? prompt : null;
+}
+
+async function resolveContextualImagePrompt(
+    userId: string,
+    extractedPrompt: string,
+    replyContext?: string
+): Promise<string> {
+    const cfg = getStorage().ai;
+    const history = cfg.history?.[userId] ?? [];
+    const needsContext =
+        Boolean(replyContext) ||
+        /\b(this|that|it|them|him|her|above|previous|context|same|what\s+we)\b/i.test(extractedPrompt) ||
+        extractedPrompt.split(/\s+/).length <= 2;
+
+    if (!needsContext || (!replyContext && history.length === 0)) {
+        return extractedPrompt;
+    }
+
+    const specs = resolveTierSpecs("fast", false);
+    const spec = specs[0] || {
+        tier: "fast" as const,
+        provider: "opencode" as const,
+        modelId: "deepseek-v4-flash-free",
+        apiKey: "",
+        baseUrl: "https://opencode.ai/zen/v1",
+    };
+
+    try {
+        const sys =
+            "Rewrite the user's image request into ONE vivid, self-contained image generation prompt using the quoted/recent conversation context. Output ONLY the prompt text (under 300 chars), with no quotes or explanation.";
+        const ctxPrompt = replyContext ? `${replyContext}\n\nImage request: ${extractedPrompt}` : `Image request: ${extractedPrompt}`;
+        const refined = await callSpec(spec, sys, history.slice(-6), ctxPrompt, [], false);
+        const clean = refined.replace(/^["'`]+|["'`]+$/g, "").trim();
+        if (clean.length >= 4 && clean.length <= 450) {
+            return clean;
+        }
+    } catch {
+        // Fallback to combining reply quote context cleanly
+    }
+
+    if (replyContext) {
+        const quoted = replyContext.replace(/^\[Replying to [^:]+:\s*"?|"?\]$/g, "").trim();
+        if (quoted) return `${extractedPrompt} (${quoted.slice(0, 180)})`;
+    }
+    return extractedPrompt;
+}
+
+export async function generateNvidiaImage(
+    prompt: string,
+    channelId: string,
+    replyMessageId?: string
+): Promise<void> {
     const cleanPrompt = prompt.trim();
     const cleanChannelId = channelId.trim();
     if (!cleanPrompt) throw new Error("Enter an image prompt first.");
     if (!cleanChannelId) throw new Error("Select or enter a target Channel ID first.");
 
     const apiKey = resolveKeyForProvider("fast", "nvidia", getStorage().ai.nvidiaApiKey);
-    if (!apiKey) {
-        throw new Error("Nvidia AI API key is not configured in Chrolo AI settings.");
+    let nvidiaError: string | null = null;
+
+    // 1. Try Nvidia SD3 Medium when an Nvidia key is available
+    if (apiKey) {
+        try {
+            const res = await fetchWithTimeout(
+                "https://ai.api.nvidia.com/v1/genai/stabilityai/stable-diffusion-3-medium",
+                {
+                    method: "POST",
+                    headers: {
+                        Authorization: `Bearer ${apiKey}`,
+                        Accept: "application/json",
+                        "Content-Type": "application/json",
+                    },
+                    body: JSON.stringify({
+                        prompt: cleanPrompt,
+                        cfg_scale: 5,
+                        aspect_ratio: "16:9",
+                        seed: 0,
+                        steps: 40,
+                        negative_prompt: "blurry, low quality, distorted, bad anatomy",
+                    }),
+                },
+                25000
+            );
+
+            if (!res.ok) {
+                const err = await res.text().catch(() => "");
+                throw new Error(`Nvidia API ${res.status}: ${err.slice(0, 120)}`);
+            }
+
+            const body = await res.json();
+            if (!body?.image) {
+                throw new Error("No image returned from Nvidia API.");
+            }
+
+            await sendChannelImage(cleanChannelId, {
+                content: `Prompt: \`${cleanPrompt}\``,
+                filename: "generated.png",
+                mimeType: "image/png",
+                base64: String(body.image),
+                replyMessageId,
+            });
+            return;
+        } catch (err: any) {
+            nvidiaError = String(err?.message || err);
+            logger.warn("Nvidia SD3 failed, trying free image fallback:", nvidiaError);
+        }
     }
 
-    const res = await fetch("https://ai.api.nvidia.com/v1/genai/stabilityai/stable-diffusion-3-medium", {
-        method: "POST",
-        headers: {
-            Authorization: `Bearer ${apiKey}`,
-            Accept: "application/json",
-            "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-            prompt: cleanPrompt,
-            cfg_scale: 5,
-            aspect_ratio: "16:9",
-            seed: 0,
-            steps: 40,
-            negative_prompt: "blurry, low quality, distorted, bad anatomy",
-        }),
-    });
+    // 2. Free image generation fallback (works with or without an Nvidia key)
+    const imageUrl = `https://image.pollinations.ai/prompt/${encodeURIComponent(cleanPrompt)}?width=1024&height=576&nologo=true`;
+    let bytes: Uint8Array | undefined;
+    let mimeType = "image/jpeg";
 
-    if (!res.ok) {
-        const err = await res.text().catch(() => "");
-        throw new Error(`Nvidia API ${res.status}: ${err.slice(0, 120)}`);
+    try {
+        const imgRes = await fetchWithTimeout(imageUrl, {}, 25000);
+        if (!imgRes.ok) {
+            throw new Error(`Image service HTTP ${imgRes.status}`);
+        }
+        const ct = imgRes.headers?.get?.("content-type");
+        if (ct && ct.startsWith("image/")) {
+            mimeType = ct.split(";")[0].trim();
+        }
+        if (typeof imgRes.arrayBuffer === "function") {
+            const buf = await imgRes.arrayBuffer();
+            if (buf && buf.byteLength > 0) {
+                bytes = new Uint8Array(buf);
+            }
+        }
+    } catch (fallbackErr: any) {
+        if (nvidiaError) {
+            throw new Error(`${nvidiaError} | Fallback failed: ${fallbackErr?.message || fallbackErr}`);
+        }
+        // Still allow direct URL embed fallback if image bytes fetch timed out
+        logger.warn("Pollinations fetch failed, using direct URL fallback:", fallbackErr);
     }
 
-    const body = await res.json();
-    if (!body?.image) {
-        throw new Error("No image returned from Nvidia API.");
-    }
-
-    const RestAPI = getRestAPI();
-    if (!RestAPI?.post) {
-        throw new Error("RestAPI unavailable for image upload.");
-    }
-
-    const formData = new FormData();
-    formData.append(
-        "payload_json",
-        JSON.stringify({
-            content: `Prompt: \`${cleanPrompt}\``,
-            attachments: [{ id: 0, filename: "generated.png" }],
-        })
-    );
-    formData.append("files[0]", {
-        uri: `data:image/png;base64,${body.image}`,
-        name: "generated.png",
-        type: "image/png",
-    } as any);
-
-    await RestAPI.post({
-        url: `/channels/${cleanChannelId}/messages`,
-        body: formData,
-        headers: { "Content-Type": "multipart/form-data" },
+    const ext = mimeType.includes("png") ? "png" : mimeType.includes("webp") ? "webp" : "jpg";
+    await sendChannelImage(cleanChannelId, {
+        content: `Prompt: \`${cleanPrompt}\``,
+        filename: `generated.${ext}`,
+        mimeType,
+        bytes,
+        sourceUrl: imageUrl,
+        replyMessageId,
     });
 }
 
@@ -1176,6 +1306,21 @@ async function processAiDispatch(
         void sendTyping(channelId);
     }, 7000);
     try {
+        const imageReq = extractImageGenerationPrompt(combinedText);
+        if (imageReq) {
+            const finalPrompt = await resolveContextualImagePrompt(authorId, imageReq, replyContext);
+            await generateNvidiaImage(finalPrompt, channelId, !cfg.disablePing ? message.id : undefined);
+            if (!cfg.history || typeof cfg.history !== "object") cfg.history = {};
+            const limit = Math.max(2, Math.min(30, cfg.maxHistory || 10));
+            const prev = cfg.history[authorId] ?? [];
+            cfg.history[authorId] = [
+                ...prev,
+                { role: "user" as const, content: combinedText.trim() },
+                { role: "assistant" as const, content: `[Generated image: ${finalPrompt}]` },
+            ].slice(-limit);
+            return;
+        }
+
         const reply = await generateAiReply(authorId, combinedText, {
             imageUrls,
             replyContext,
@@ -1192,6 +1337,16 @@ async function processAiDispatch(
     } finally {
         clearInterval(typingKeepalive);
     }
+}
+
+function matchesBannedWord(text: string, word: string): boolean {
+    const clean = word.trim();
+    if (!clean) return false;
+    const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    if (/^[a-z0-9]/i.test(clean) && /[a-z0-9]$/i.test(clean)) {
+        return new RegExp(`\\b${escaped}\\b`, "i").test(text);
+    }
+    return text.toLowerCase().includes(clean.toLowerCase());
 }
 
 export async function handleAiMessage(message: any, channel: any): Promise<void> {
@@ -1214,7 +1369,7 @@ export async function handleAiMessage(message: any, channel: any): Promise<void>
     const guildId: string | undefined = message.guild_id ?? channel?.guild_id;
 
     if (cfg.blockedUsers.includes(authorId)) return;
-    if (content && cfg.bannedWords.some((w) => w && content.toLowerCase().includes(w.toLowerCase()))) return;
+    if (content && cfg.bannedWords.some((w) => matchesBannedWord(content, w))) return;
 
     const isMentioned =
         (Array.isArray(message.mentions) && message.mentions.some((u: any) => u?.id === selfId)) ||

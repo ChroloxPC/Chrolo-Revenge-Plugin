@@ -166,6 +166,158 @@ export async function sendChannelMessage(
     }
 }
 
+export function base64ToBytes(base64: string): Uint8Array {
+    const clean = base64.replace(/[^A-Za-z0-9+/=]/g, "");
+    const len = clean.length;
+    if (!len) return new Uint8Array(0);
+    const pad = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
+    const out = new Uint8Array((len * 3) / 4 - pad);
+    const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let p = 0;
+    for (let i = 0; i < len; i += 4) {
+        const a = table.indexOf(clean[i]);
+        const b = table.indexOf(clean[i + 1]);
+        const c = clean[i + 2] === "=" ? 0 : table.indexOf(clean[i + 2]);
+        const d = clean[i + 3] === "=" ? 0 : table.indexOf(clean[i + 3]);
+        const n = (a << 18) | (b << 12) | (c << 6) | d;
+        out[p++] = (n >> 16) & 0xff;
+        if (clean[i + 2] !== "=" && p < out.length) out[p++] = (n >> 8) & 0xff;
+        if (clean[i + 3] !== "=" && p < out.length) out[p++] = n & 0xff;
+    }
+    return out;
+}
+
+export interface ChannelImagePayload {
+    content?: string;
+    filename: string;
+    mimeType: string;
+    bytes?: Uint8Array;
+    base64?: string;
+    sourceUrl?: string;
+    replyMessageId?: string;
+}
+
+export async function sendChannelImage(channelId: string, opts: ChannelImagePayload): Promise<any> {
+    const RestAPI = getRestAPI();
+    if (!RestAPI?.post) {
+        if (opts.sourceUrl) {
+            return await sendChannelMessage(
+                channelId,
+                opts.content ? `${opts.content}\n${opts.sourceUrl}` : opts.sourceUrl,
+                opts.replyMessageId
+            );
+        }
+        throw new Error("Discord RestAPI module unavailable.");
+    }
+
+    const rawBytes = opts.bytes || (opts.base64 ? base64ToBytes(opts.base64) : undefined);
+    const caption = opts.content || "";
+    let lastErr: any = null;
+
+    // 1. Presigned attachment upload (works cleanly on Android RN without data: URI FormData quirks)
+    if (rawBytes && rawBytes.byteLength > 0) {
+        try {
+            const prep = assertRestSuccess(
+                await RestAPI.post({
+                    url: `/channels/${channelId}/attachments`,
+                    body: {
+                        files: [{ filename: opts.filename, file_size: rawBytes.byteLength, id: "1" }],
+                    },
+                })
+            );
+            const slot = prep?.attachments?.[0];
+            if (slot?.upload_url && slot?.upload_filename) {
+                const putRes = await fetch(slot.upload_url, {
+                    method: "PUT",
+                    headers: { "Content-Type": opts.mimeType },
+                    body: rawBytes as any,
+                });
+                if (!putRes.ok) {
+                    throw new Error(`Attachment upload HTTP ${putRes.status}`);
+                }
+                const attachBody = {
+                    content: caption,
+                    tts: false,
+                    allowed_mentions: { parse: ["users"], replied_user: Boolean(opts.replyMessageId) },
+                    attachments: [{ id: "0", filename: opts.filename, uploaded_filename: slot.upload_filename }],
+                };
+                if (opts.replyMessageId) {
+                    try {
+                        const res = await RestAPI.post({
+                            url: `/channels/${channelId}/messages`,
+                            body: {
+                                ...attachBody,
+                                nonce: `${Date.now()}`,
+                                message_reference: {
+                                    type: 0,
+                                    channel_id: channelId,
+                                    message_id: opts.replyMessageId,
+                                    fail_if_not_exists: false,
+                                },
+                            },
+                        });
+                        return assertRestSuccess(res);
+                    } catch {
+                        // Fall through to plain attachment message if reply ref disallowed
+                    }
+                }
+                const plainRes = await RestAPI.post({
+                    url: `/channels/${channelId}/messages`,
+                    body: {
+                        ...attachBody,
+                        nonce: `${Date.now()}`,
+                        allowed_mentions: { parse: ["users"] },
+                    },
+                });
+                return assertRestSuccess(plainRes);
+            }
+        } catch (e) {
+            lastErr = e;
+            logger.warn("Presigned attachment upload failed, trying FormData fallback:", e);
+        }
+    }
+
+    // 2. FormData fallback (when base64 or Blob is present)
+    if (opts.base64 && typeof FormData !== "undefined") {
+        try {
+            const formData = new FormData();
+            formData.append(
+                "payload_json",
+                JSON.stringify({
+                    content: caption,
+                    attachments: [{ id: 0, filename: opts.filename }],
+                })
+            );
+            formData.append("files[0]", {
+                uri: `data:${opts.mimeType};base64,${opts.base64}`,
+                name: opts.filename,
+                type: opts.mimeType,
+            } as any);
+
+            const res = await RestAPI.post({
+                url: `/channels/${channelId}/messages`,
+                body: formData,
+                headers: { "Content-Type": "multipart/form-data" },
+            });
+            return assertRestSuccess(res);
+        } catch (e) {
+            lastErr = e;
+            logger.warn("FormData upload failed:", e);
+        }
+    }
+
+    // 3. Direct URL fallback (Discord auto-embeds HTTPS image URLs)
+    if (opts.sourceUrl) {
+        return await sendChannelMessage(
+            channelId,
+            caption ? `${caption}\n${opts.sourceUrl}` : opts.sourceUrl,
+            opts.replyMessageId
+        );
+    }
+
+    throw lastErr || new Error("Failed to send generated image.");
+}
+
 export function sendEphemeral(channelId: string, content: string): void {
     const mu = getMessageUtil();
     if (mu?.sendBotMessage) {
