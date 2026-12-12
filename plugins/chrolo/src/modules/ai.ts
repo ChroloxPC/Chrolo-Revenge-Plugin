@@ -1172,6 +1172,9 @@ async function processAiDispatch(
     }
 
     void sendTyping(channelId);
+    const typingKeepalive = setInterval(() => {
+        void sendTyping(channelId);
+    }, 7000);
     try {
         const reply = await generateAiReply(authorId, combinedText, {
             imageUrls,
@@ -1186,6 +1189,8 @@ async function processAiDispatch(
     } catch (err: any) {
         logger.error("AI dispatch/send error:", err);
         showToast(`AI reply error: ${String(err?.message || err).slice(0, 90)}`);
+    } finally {
+        clearInterval(typingKeepalive);
     }
 }
 
@@ -1213,7 +1218,9 @@ export async function handleAiMessage(message: any, channel: any): Promise<void>
 
     const isMentioned =
         (Array.isArray(message.mentions) && message.mentions.some((u: any) => u?.id === selfId)) ||
-        message.referenced_message?.author?.id === selfId;
+        message.referenced_message?.author?.id === selfId ||
+        content.includes(`<@${selfId}>`) ||
+        content.includes(`<@!${selfId}>`);
     const isGroupDm = !guildId && channel?.type === 3;
     const isDm = !guildId && !isGroupDm;
 

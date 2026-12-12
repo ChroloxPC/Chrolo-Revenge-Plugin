@@ -61,6 +61,17 @@ export function getCurrentUserId(): string | undefined {
     return getCurrentUser()?.id;
 }
 
+function assertRestSuccess(res: any): any {
+    if (res && typeof res === "object" && (res.ok === false || (typeof res.status === "number" && res.status >= 400))) {
+        const detail = res?.body?.message || res?.text || `HTTP ${res.status}`;
+        const err: any = new Error(String(detail));
+        err.status = res.status;
+        err.body = res.body;
+        throw err;
+    }
+    return res?.body ?? res;
+}
+
 export async function sendChannelMessage(
     channelId: string,
     content: string,
@@ -68,10 +79,13 @@ export async function sendChannelMessage(
 ): Promise<any> {
     const mu = getMessageUtil();
     const RestAPI = getRestAPI();
-    const nonce = Date.now().toString();
+    const nonce = `${Date.now()}${Math.floor(Math.random() * 1000)
+        .toString()
+        .padStart(3, "0")}`;
+    let lastErr: any = null;
 
-    if (replyMessageId) {
-        if (RestAPI?.post) {
+    if (RestAPI?.post) {
+        if (replyMessageId) {
             try {
                 const res = await RestAPI.post({
                     url: `/channels/${channelId}/messages`,
@@ -79,56 +93,77 @@ export async function sendChannelMessage(
                         content,
                         nonce,
                         tts: false,
+                        allowed_mentions: { parse: ["users"], replied_user: true },
                         message_reference: {
+                            type: 0,
                             channel_id: channelId,
                             message_id: replyMessageId,
                             fail_if_not_exists: false,
                         },
                     },
                 });
-                return res?.body ?? res;
+                return assertRestSuccess(res);
             } catch (e) {
-                logger.warn("RestAPI reply send failed, trying messageUtil/plain fallback:", e);
+                lastErr = e;
+                logger.warn("RestAPI reply send failed, retrying plain channel message:", e);
             }
         }
 
-        if (mu?.sendMessage) {
+        // Plain send via RestAPI (runs directly when replyMessageId isn't set, or when reply reference fails in servers)
+        for (let attempt = 0; attempt < 2; attempt++) {
             try {
-                return await mu.sendMessage(
-                    channelId,
-                    { content, tts: false, invalidEmojis: [], validNonShortcutEmojis: [] },
-                    void 0,
-                    {
-                        nonce,
-                        messageReference: {
-                            channel_id: channelId,
-                            message_id: replyMessageId,
-                        },
-                    }
-                );
-            } catch (e) {
-                logger.warn("messageUtil reply send failed, trying plain send:", e);
+                const res = await RestAPI.post({
+                    url: `/channels/${channelId}/messages`,
+                    body: {
+                        content,
+                        nonce: `${Date.now()}${attempt}`,
+                        tts: false,
+                        allowed_mentions: { parse: ["users"] },
+                    },
+                });
+                return assertRestSuccess(res);
+            } catch (e: any) {
+                lastErr = e;
+                const retryAfter = Number(e?.body?.retry_after ?? 0);
+                if (attempt === 0 && (e?.status === 429 || retryAfter > 0) && retryAfter <= 8) {
+                    await delay(Math.ceil((retryAfter + 0.2) * 1000));
+                    continue;
+                }
+                break;
             }
         }
     }
 
     if (mu?.sendMessage) {
         try {
-            return await mu.sendMessage(channelId, { content }, void 0, { nonce });
+            const msgObj = {
+                content,
+                tts: false,
+                invalidEmojis: [],
+                validNonShortcutEmojis: [],
+            };
+            const res = replyMessageId
+                ? await mu.sendMessage(channelId, msgObj, void 0, {
+                      nonce,
+                      messageReference: {
+                          channel_id: channelId,
+                          message_id: replyMessageId,
+                      },
+                  })
+                : await mu.sendMessage(channelId, msgObj, void 0, { nonce });
+            if (res !== undefined) return res;
         } catch (e) {
-            logger.warn("messageUtil.sendMessage fallback to RestAPI:", e);
+            lastErr = e;
+            logger.warn("messageUtil.sendMessage fallback failed:", e);
         }
     }
 
+    if (lastErr) {
+        throw lastErr;
+    }
     if (!RestAPI?.post) {
         throw new Error("Discord RestAPI module unavailable.");
     }
-
-    const res = await RestAPI.post({
-        url: `/channels/${channelId}/messages`,
-        body: { content, nonce, tts: false },
-    });
-    return res?.body ?? res;
 }
 
 export function sendEphemeral(channelId: string, content: string): void {

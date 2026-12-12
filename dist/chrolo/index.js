@@ -36,12 +36,25 @@ function getCurrentUser() {
 function getCurrentUserId() {
     return getCurrentUser()?.id;
 }
+function assertRestSuccess(res) {
+    if (res && typeof res === "object" && (res.ok === false || (typeof res.status === "number" && res.status >= 400))) {
+        const detail = res?.body?.message || res?.text || `HTTP ${res.status}`;
+        const err = new Error(String(detail));
+        err.status = res.status;
+        err.body = res.body;
+        throw err;
+    }
+    return res?.body ?? res;
+}
 async function sendChannelMessage(channelId, content, replyMessageId) {
     const mu = getMessageUtil();
     const RestAPI = getRestAPI();
-    const nonce = Date.now().toString();
-    if (replyMessageId) {
-        if (RestAPI?.post) {
+    const nonce = `${Date.now()}${Math.floor(Math.random() * 1000)
+        .toString()
+        .padStart(3, "0")}`;
+    let lastErr = null;
+    if (RestAPI?.post) {
+        if (replyMessageId) {
             try {
                 const res = await RestAPI.post({
                     url: `/channels/${channelId}/messages`,
@@ -49,50 +62,78 @@ async function sendChannelMessage(channelId, content, replyMessageId) {
                         content,
                         nonce,
                         tts: false,
+                        allowed_mentions: { parse: ["users"], replied_user: true },
                         message_reference: {
+                            type: 0,
                             channel_id: channelId,
                             message_id: replyMessageId,
                             fail_if_not_exists: false,
                         },
                     },
                 });
-                return res?.body ?? res;
+                return assertRestSuccess(res);
             }
             catch (e) {
-                _vendetta.logger.warn("RestAPI reply send failed, trying messageUtil/plain fallback:", e);
+                lastErr = e;
+                _vendetta.logger.warn("RestAPI reply send failed, retrying plain channel message:", e);
             }
         }
-        if (mu?.sendMessage) {
+        // Plain send via RestAPI (runs directly when replyMessageId isn't set, or when reply reference fails in servers)
+        for (let attempt = 0; attempt < 2; attempt++) {
             try {
-                return await mu.sendMessage(channelId, { content, tts: false, invalidEmojis: [], validNonShortcutEmojis: [] }, void 0, {
-                    nonce,
-                    messageReference: {
-                        channel_id: channelId,
-                        message_id: replyMessageId,
+                const res = await RestAPI.post({
+                    url: `/channels/${channelId}/messages`,
+                    body: {
+                        content,
+                        nonce: `${Date.now()}${attempt}`,
+                        tts: false,
+                        allowed_mentions: { parse: ["users"] },
                     },
                 });
+                return assertRestSuccess(res);
             }
             catch (e) {
-                _vendetta.logger.warn("messageUtil reply send failed, trying plain send:", e);
+                lastErr = e;
+                const retryAfter = Number(e?.body?.retry_after ?? 0);
+                if (attempt === 0 && (e?.status === 429 || retryAfter > 0) && retryAfter <= 8) {
+                    await delay(Math.ceil((retryAfter + 0.2) * 1000));
+                    continue;
+                }
+                break;
             }
         }
     }
     if (mu?.sendMessage) {
         try {
-            return await mu.sendMessage(channelId, { content }, void 0, { nonce });
+            const msgObj = {
+                content,
+                tts: false,
+                invalidEmojis: [],
+                validNonShortcutEmojis: [],
+            };
+            const res = replyMessageId
+                ? await mu.sendMessage(channelId, msgObj, void 0, {
+                    nonce,
+                    messageReference: {
+                        channel_id: channelId,
+                        message_id: replyMessageId,
+                    },
+                })
+                : await mu.sendMessage(channelId, msgObj, void 0, { nonce });
+            if (res !== undefined)
+                return res;
         }
         catch (e) {
-            _vendetta.logger.warn("messageUtil.sendMessage fallback to RestAPI:", e);
+            lastErr = e;
+            _vendetta.logger.warn("messageUtil.sendMessage fallback failed:", e);
         }
+    }
+    if (lastErr) {
+        throw lastErr;
     }
     if (!RestAPI?.post) {
         throw new Error("Discord RestAPI module unavailable.");
     }
-    const res = await RestAPI.post({
-        url: `/channels/${channelId}/messages`,
-        body: { content, nonce, tts: false },
-    });
-    return res?.body ?? res;
 }
 function sendEphemeral(channelId, content) {
     const mu = getMessageUtil();
@@ -1612,6 +1653,9 @@ async function processAiDispatch(message, channel, combinedText, imageUrls) {
         }
     }
     void sendTyping(channelId);
+    const typingKeepalive = setInterval(() => {
+        void sendTyping(channelId);
+    }, 7000);
     try {
         const reply = await generateAiReply(authorId, combinedText, {
             imageUrls,
@@ -1627,6 +1671,9 @@ async function processAiDispatch(message, channel, combinedText, imageUrls) {
     catch (err) {
         _vendetta.logger.error("AI dispatch/send error:", err);
         toasts.showToast(`AI reply error: ${String(err?.message || err).slice(0, 90)}`);
+    }
+    finally {
+        clearInterval(typingKeepalive);
     }
 }
 async function handleAiMessage(message, channel) {
@@ -1652,7 +1699,9 @@ async function handleAiMessage(message, channel) {
     if (content && cfg.bannedWords.some((w) => w && content.toLowerCase().includes(w.toLowerCase())))
         return;
     const isMentioned = (Array.isArray(message.mentions) && message.mentions.some((u) => u?.id === selfId)) ||
-        message.referenced_message?.author?.id === selfId;
+        message.referenced_message?.author?.id === selfId ||
+        content.includes(`<@${selfId}>`) ||
+        content.includes(`<@!${selfId}>`);
     const isGroupDm = !guildId && channel?.type === 3;
     const isDm = !guildId && !isGroupDm;
     let shouldReply = false;
