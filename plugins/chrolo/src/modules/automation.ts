@@ -165,7 +165,7 @@ export async function handleWelcomer(event: any): Promise<void> {
 }
 
 function unitToMs(interval: number, unit: string): number {
-    const base = Math.max(5, interval || 60);
+    const base = Math.max(1, interval || 60);
     switch (unit) {
         case "second":
             return Math.max(5000, base * 1000);

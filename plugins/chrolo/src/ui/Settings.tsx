@@ -19,72 +19,117 @@ import { syncSchedulers } from "../modules/automation";
 import { AI_PROVIDERS, discoverModels, generateNvidiaImage, pickPreferredModel, sendAiPromptToChannel, testAiTier, testModelEntry } from "../modules/ai";
 import { DetectedGuild, getDetectedGuilds } from "../lib/discord";
 
-const { ScrollView, View, Text, TouchableOpacity, TextInput, Image, Animated } = ReactNative;
+const { ScrollView, View, Text, TouchableOpacity, TextInput, Image, Animated, Easing } = ReactNative;
 
 type TabKey = "general" | "rpc" | "ai" | "tools" | "auto";
 
-const TABS: Array<{ key: TabKey; label: string }> = [
-    { key: "general", label: "General" },
-    { key: "rpc", label: "RPC Studio" },
-    { key: "ai", label: "AI Studio" },
-    { key: "tools", label: "Quests & Clone" },
-    { key: "auto", label: "Automation" },
+const TABS: Array<{ key: TabKey; label: string; icon: string }> = [
+    { key: "general", label: "General", icon: "⚙️" },
+    { key: "rpc", label: "RPC Studio", icon: "🎮" },
+    { key: "ai", label: "AI Studio", icon: "🧠" },
+    { key: "tools", label: "Quests & Clone", icon: "🏆" },
+    { key: "auto", label: "Automation", icon: "⚡" },
 ];
 
 const COLORS = {
-    cardBg: "#1E1F26",
-    cardBorder: "rgba(255,255,255,0.08)",
-    inputBg: "#14151A",
-    inputBorder: "rgba(255,255,255,0.12)",
+    cardBg: "rgba(30, 31, 38, 0.75)",
+    cardBgSolid: "#1E1F26",
+    cardBorder: "rgba(255, 255, 255, 0.08)",
+    cardBorderGlow: "rgba(88, 101, 242, 0.25)",
+    inputBg: "rgba(20, 21, 26, 0.85)",
+    inputBorder: "rgba(255, 255, 255, 0.12)",
     accent: "#5865F2",
-    accentSoft: "rgba(88,101,242,0.18)",
+    accentSoft: "rgba(88, 101, 242, 0.18)",
+    accentGlow: "rgba(88, 101, 242, 0.4)",
     green: "#23A55A",
+    greenGlow: "rgba(35, 165, 90, 0.35)",
     danger: "#DA373C",
+    dangerGlow: "rgba(218, 55, 60, 0.35)",
     amber: "#F0B232",
+    amberGlow: "rgba(240, 178, 50, 0.35)",
+    cyan: "#06B6D4",
+    cyanGlow: "rgba(6, 182, 212, 0.35)",
+    purple: "#A855F7",
+    purpleGlow: "rgba(168, 85, 247, 0.35)",
+    pink: "#EC4899",
+    pinkGlow: "rgba(236, 72, 153, 0.35)",
     text: "#F2F3F5",
     muted: "#949BA4",
+    overlay: "rgba(0, 0, 0, 0.3)",
 };
 
-function SectionCard({
+function GlassCard({
     title,
     accent = COLORS.accent,
+    accentGlow = COLORS.accentGlow,
     subtitle,
     children,
 }: {
     title: string;
     accent?: string;
+    accentGlow?: string;
     subtitle?: string;
     children?: any;
 }) {
+    const scaleAnim = React.useRef(new Animated.Value(0)).current;
+
+    React.useEffect(() => {
+        Animated.spring(scaleAnim, {
+            toValue: 1,
+            tension: 50,
+            friction: 7,
+            useNativeDriver: true,
+        }).start();
+    }, []);
+
     return (
-        <View
+        <Animated.View
             style={{
-                backgroundColor: COLORS.cardBg,
-                borderRadius: 14,
-                borderWidth: 1,
-                borderColor: COLORS.cardBorder,
+                transform: [{ scale: scaleAnim }],
                 marginHorizontal: 12,
-                marginBottom: 12,
-                padding: 14,
+                marginBottom: 14,
             }}
         >
-            <View style={{ flexDirection: "row", alignItems: "center", marginBottom: subtitle ? 4 : 10 }}>
-                <View
-                    style={{
-                        width: 4,
-                        height: 16,
-                        borderRadius: 2,
-                        backgroundColor: accent,
-                        marginRight: 8,
-                    }}
-                />
-                <Text style={{ color: COLORS.text, fontWeight: "700", fontSize: 15 }}>{title}</Text>
+            <View
+                style={{
+                    backgroundColor: COLORS.cardBg,
+                    borderRadius: 16,
+                    borderWidth: 1,
+                    borderColor: COLORS.cardBorder,
+                    padding: 16,
+                    shadowColor: accentGlow,
+                    shadowOffset: { width: 0, height: 4 },
+                    shadowOpacity: 0.3,
+                    shadowRadius: 12,
+                    elevation: 8,
+                }}
+            >
+                <View style={{ flexDirection: "row", alignItems: "center", marginBottom: subtitle ? 6 : 12 }}>
+                    <View
+                        style={{
+                            width: 4,
+                            height: 20,
+                            borderRadius: 2,
+                            backgroundColor: accent,
+                            marginRight: 10,
+                            shadowColor: accent,
+                            shadowOffset: { width: 0, height: 0 },
+                            shadowOpacity: 0.8,
+                            shadowRadius: 6,
+                        }}
+                    />
+                    <Text style={{ color: COLORS.text, fontWeight: "800", fontSize: 16, letterSpacing: 0.3 }}>
+                        {title}
+                    </Text>
+                </View>
+                {subtitle ? (
+                    <Text style={{ color: COLORS.muted, fontSize: 12, marginBottom: 12, lineHeight: 16 }}>
+                        {subtitle}
+                    </Text>
+                ) : null}
+                {children}
             </View>
-            {subtitle ? (
-                <Text style={{ color: COLORS.muted, fontSize: 12, marginBottom: 10 }}>{subtitle}</Text>
-            ) : null}
-            {children}
-        </View>
+        </Animated.View>
     );
 }
 
@@ -103,13 +148,15 @@ function ToggleRow({
 }) {
     const [checked, setChecked] = React.useState(Boolean(value));
     const anim = React.useRef(new Animated.Value(value ? 1 : 0)).current;
+    const pulseAnim = React.useRef(new Animated.Value(1)).current;
 
     React.useEffect(() => {
         const next = Boolean(value);
         setChecked(next);
-        Animated.timing(anim, {
+        Animated.spring(anim, {
             toValue: next ? 1 : 0,
-            duration: 160,
+            tension: 100,
+            friction: 8,
             useNativeDriver: false,
         }).start();
     }, [value]);
@@ -117,60 +164,98 @@ function ToggleRow({
     const handlePress = () => {
         const next = !checked;
         setChecked(next);
-        Animated.timing(anim, {
-            toValue: next ? 1 : 0,
-            duration: 160,
-            useNativeDriver: false,
-        }).start();
+        
+        Animated.parallel([
+            Animated.spring(anim, {
+                toValue: next ? 1 : 0,
+                tension: 100,
+                friction: 8,
+                useNativeDriver: false,
+            }),
+            Animated.sequence([
+                Animated.timing(pulseAnim, {
+                    toValue: 1.08,
+                    duration: 100,
+                    easing: Easing.out(Easing.ease),
+                    useNativeDriver: true,
+                }),
+                Animated.timing(pulseAnim, {
+                    toValue: 1,
+                    duration: 150,
+                    easing: Easing.inOut(Easing.ease),
+                    useNativeDriver: true,
+                }),
+            ]),
+        ]).start();
+        
         onValueChange(next);
     };
 
     const translateX = anim.interpolate({
         inputRange: [0, 1],
-        outputRange: [2, 22],
+        outputRange: [2, 24],
     });
     const trackBg = anim.interpolate({
         inputRange: [0, 1],
-        outputRange: ["#4E5058", accent],
+        outputRange: ["rgba(78, 80, 88, 0.6)", accent],
+    });
+    const glowOpacity = anim.interpolate({
+        inputRange: [0, 1],
+        outputRange: [0, 0.5],
     });
 
     return (
         <TouchableOpacity
-            activeOpacity={0.75}
+            activeOpacity={0.7}
             onPress={handlePress}
             style={{
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "space-between",
-                paddingVertical: 10,
+                paddingVertical: 12,
                 borderBottomWidth: 1,
-                borderBottomColor: "rgba(255,255,255,0.05)",
+                borderBottomColor: "rgba(255, 255, 255, 0.04)",
             }}
         >
             <View style={{ flex: 1, paddingRight: 12 }}>
-                <Text style={{ color: COLORS.text, fontSize: 14, fontWeight: "600" }}>{label}</Text>
+                <Text style={{ color: COLORS.text, fontSize: 14, fontWeight: "600", letterSpacing: 0.2 }}>
+                    {label}
+                </Text>
                 {subLabel ? (
-                    <Text style={{ color: COLORS.muted, fontSize: 12, marginTop: 2 }}>{subLabel}</Text>
+                    <Text style={{ color: COLORS.muted, fontSize: 11, marginTop: 3, lineHeight: 15 }}>
+                        {subLabel}
+                    </Text>
                 ) : null}
             </View>
-            <Animated.View
-                style={{
-                    width: 46,
-                    height: 26,
-                    borderRadius: 13,
-                    backgroundColor: trackBg,
-                    justifyContent: "center",
-                }}
-            >
+            <Animated.View style={{ transform: [{ scale: pulseAnim }] }}>
                 <Animated.View
                     style={{
-                        width: 22,
-                        height: 22,
-                        borderRadius: 11,
-                        backgroundColor: "#FFFFFF",
-                        transform: [{ translateX }],
+                        width: 50,
+                        height: 28,
+                        borderRadius: 14,
+                        backgroundColor: trackBg,
+                        justifyContent: "center",
+                        shadowColor: accent,
+                        shadowOffset: { width: 0, height: 0 },
+                        shadowOpacity: glowOpacity,
+                        shadowRadius: 8,
                     }}
-                />
+                >
+                    <Animated.View
+                        style={{
+                            width: 24,
+                            height: 24,
+                            borderRadius: 12,
+                            backgroundColor: "#FFFFFF",
+                            transform: [{ translateX }],
+                            shadowColor: "#000",
+                            shadowOffset: { width: 0, height: 2 },
+                            shadowOpacity: 0.2,
+                            shadowRadius: 3,
+                            elevation: 3,
+                        }}
+                    />
+                </Animated.View>
             </Animated.View>
         </TouchableOpacity>
     );
@@ -193,8 +278,10 @@ function FieldInput({
 }) {
     const initial = value ?? "";
     const [local, setLocal] = React.useState(initial);
+    const [focused, setFocused] = React.useState(false);
     const lastPropRef = React.useRef(initial);
     const lastWrittenRef = React.useRef(initial);
+    const focusAnim = React.useRef(new Animated.Value(0)).current;
 
     React.useEffect(() => {
         const propVal = value ?? "";
@@ -207,35 +294,58 @@ function FieldInput({
         }
     }, [value]);
 
+    React.useEffect(() => {
+        Animated.timing(focusAnim, {
+            toValue: focused ? 1 : 0,
+            duration: 200,
+            easing: Easing.out(Easing.ease),
+            useNativeDriver: false,
+        }).start();
+    }, [focused]);
+
+    const borderColor = focusAnim.interpolate({
+        inputRange: [0, 1],
+        outputRange: [COLORS.inputBorder, COLORS.accent],
+    });
+
     return (
-        <View style={{ marginBottom: 10 }}>
-            <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "600", marginBottom: 5 }}>{label}</Text>
-            <TextInput
-                value={local}
-                editable={true}
-                placeholder={placeholder || ""}
-                placeholderTextColor="#5C606B"
-                keyboardType={keyboardType}
-                multiline={multiline}
-                autoCapitalize="none"
-                autoCorrect={false}
-                onChangeText={(next: string) => {
-                    lastWrittenRef.current = next;
-                    setLocal(next);
-                    onChange(next);
-                }}
+        <View style={{ marginBottom: 12 }}>
+            <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "700", marginBottom: 6, letterSpacing: 0.3 }}>
+                {label}
+            </Text>
+            <Animated.View
                 style={{
-                    backgroundColor: COLORS.inputBg,
-                    color: COLORS.text,
                     borderRadius: 10,
                     borderWidth: 1,
-                    borderColor: COLORS.inputBorder,
-                    paddingHorizontal: 12,
-                    paddingVertical: multiline ? 10 : 8,
-                    fontSize: 14,
-                    minHeight: multiline ? 68 : 40,
+                    borderColor,
+                    backgroundColor: COLORS.inputBg,
                 }}
-            />
+            >
+                <TextInput
+                    value={local}
+                    editable={true}
+                    placeholder={placeholder || ""}
+                    placeholderTextColor="#5C606B"
+                    keyboardType={keyboardType}
+                    multiline={multiline}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    onFocus={() => setFocused(true)}
+                    onBlur={() => setFocused(false)}
+                    onChangeText={(next: string) => {
+                        lastWrittenRef.current = next;
+                        setLocal(next);
+                        onChange(next);
+                    }}
+                    style={{
+                        color: COLORS.text,
+                        paddingHorizontal: 14,
+                        paddingVertical: multiline ? 12 : 10,
+                        fontSize: 14,
+                        minHeight: multiline ? 72 : 42,
+                    }}
+                />
+            </Animated.View>
         </View>
     );
 }
@@ -252,24 +362,31 @@ function ChipRow({
     onSelect: (val: any) => void;
 }) {
     return (
-        <View style={{ marginBottom: 10 }}>
+        <View style={{ marginBottom: 12 }}>
             {label ? (
-                <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "600", marginBottom: 6 }}>{label}</Text>
+                <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "700", marginBottom: 7, letterSpacing: 0.3 }}>
+                    {label}
+                </Text>
             ) : null}
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 7 }}>
                 {options.map((opt) => {
                     const active = selected === opt.value;
                     return (
                         <TouchableOpacity
                             key={String(opt.value)}
+                            activeOpacity={0.75}
                             onPress={() => onSelect(opt.value)}
                             style={{
-                                paddingHorizontal: 12,
-                                paddingVertical: 6,
-                                borderRadius: 16,
+                                paddingHorizontal: 14,
+                                paddingVertical: 7,
+                                borderRadius: 18,
                                 backgroundColor: active ? COLORS.accent : COLORS.inputBg,
                                 borderWidth: 1,
                                 borderColor: active ? COLORS.accent : COLORS.inputBorder,
+                                shadowColor: active ? COLORS.accent : "transparent",
+                                shadowOffset: { width: 0, height: 0 },
+                                shadowOpacity: active ? 0.5 : 0,
+                                shadowRadius: 6,
                             }}
                         >
                             <Text style={{ color: active ? "#FFFFFF" : COLORS.muted, fontSize: 12, fontWeight: "700" }}>
@@ -287,25 +404,60 @@ function ActionButton({
     title,
     onPress,
     color = COLORS.accent,
+    glow = COLORS.accentGlow,
 }: {
     title: string;
     onPress: () => void;
     color?: string;
+    glow?: string;
 }) {
+    const scaleAnim = React.useRef(new Animated.Value(1)).current;
+
+    const handlePressIn = () => {
+        Animated.spring(scaleAnim, {
+            toValue: 0.96,
+            tension: 300,
+            friction: 10,
+            useNativeDriver: true,
+        }).start();
+    };
+
+    const handlePressOut = () => {
+        Animated.spring(scaleAnim, {
+            toValue: 1,
+            tension: 300,
+            friction: 10,
+            useNativeDriver: true,
+        }).start();
+    };
+
     return (
         <TouchableOpacity
-            activeOpacity={0.8}
+            activeOpacity={1}
             onPress={onPress}
-            style={{
-                backgroundColor: color,
-                paddingVertical: 11,
-                paddingHorizontal: 14,
-                borderRadius: 10,
-                alignItems: "center",
-                marginTop: 6,
-            }}
+            onPressIn={handlePressIn}
+            onPressOut={handlePressOut}
         >
-            <Text style={{ color: "#FFFFFF", fontWeight: "700", fontSize: 14 }}>{title}</Text>
+            <Animated.View
+                style={{
+                    transform: [{ scale: scaleAnim }],
+                    backgroundColor: color,
+                    paddingVertical: 12,
+                    paddingHorizontal: 16,
+                    borderRadius: 11,
+                    alignItems: "center",
+                    marginTop: 8,
+                    shadowColor: glow,
+                    shadowOffset: { width: 0, height: 4 },
+                    shadowOpacity: 0.5,
+                    shadowRadius: 10,
+                    elevation: 6,
+                }}
+            >
+                <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 14, letterSpacing: 0.5 }}>
+                    {title}
+                </Text>
+            </Animated.View>
         </TouchableOpacity>
     );
 }
@@ -319,41 +471,96 @@ function ListItemRow({
     subtitle?: string;
     onPress: () => void;
 }) {
+    const scaleAnim = React.useRef(new Animated.Value(1)).current;
+
+    const handlePressIn = () => {
+        Animated.timing(scaleAnim, {
+            toValue: 0.98,
+            duration: 100,
+            useNativeDriver: true,
+        }).start();
+    };
+
+    const handlePressOut = () => {
+        Animated.timing(scaleAnim, {
+            toValue: 1,
+            duration: 100,
+            useNativeDriver: true,
+        }).start();
+    };
+
     return (
         <TouchableOpacity
+            activeOpacity={1}
             onPress={onPress}
-            style={{
-                backgroundColor: COLORS.inputBg,
-                borderRadius: 10,
-                borderWidth: 1,
-                borderColor: COLORS.cardBorder,
-                paddingHorizontal: 12,
-                paddingVertical: 9,
-                marginTop: 6,
-            }}
+            onPressIn={handlePressIn}
+            onPressOut={handlePressOut}
         >
-            <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "600" }}>{title}</Text>
-            {subtitle ? <Text style={{ color: COLORS.muted, fontSize: 11, marginTop: 2 }}>{subtitle}</Text> : null}
+            <Animated.View
+                style={{
+                    transform: [{ scale: scaleAnim }],
+                    backgroundColor: COLORS.inputBg,
+                    borderRadius: 11,
+                    borderWidth: 1,
+                    borderColor: COLORS.cardBorder,
+                    paddingHorizontal: 14,
+                    paddingVertical: 10,
+                    marginTop: 7,
+                }}
+            >
+                <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "600" }}>{title}</Text>
+                {subtitle ? <Text style={{ color: COLORS.muted, fontSize: 11, marginTop: 3 }}>{subtitle}</Text> : null}
+            </Animated.View>
         </TouchableOpacity>
     );
 }
 
 function StatusPill({ label, active }: { label: string; active: boolean }) {
+    const pulseAnim = React.useRef(new Animated.Value(1)).current;
+
+    React.useEffect(() => {
+        if (active) {
+            const pulse = Animated.loop(
+                Animated.sequence([
+                    Animated.timing(pulseAnim, {
+                        toValue: 1.05,
+                        duration: 1000,
+                        easing: Easing.inOut(Easing.ease),
+                        useNativeDriver: true,
+                    }),
+                    Animated.timing(pulseAnim, {
+                        toValue: 1,
+                        duration: 1000,
+                        easing: Easing.inOut(Easing.ease),
+                        useNativeDriver: true,
+                    }),
+                ])
+            );
+            pulse.start();
+            return () => pulse.stop();
+        }
+    }, [active]);
+
     return (
-        <View
+        <Animated.View
             style={{
-                paddingHorizontal: 9,
-                paddingVertical: 4,
-                borderRadius: 12,
-                backgroundColor: active ? "rgba(35,165,90,0.22)" : "rgba(255,255,255,0.08)",
+                transform: [{ scale: active ? pulseAnim : 1 }],
+                paddingHorizontal: 10,
+                paddingVertical: 5,
+                borderRadius: 14,
+                backgroundColor: active ? "rgba(35, 165, 90, 0.22)" : "rgba(255, 255, 255, 0.06)",
                 borderWidth: 1,
-                borderColor: active ? COLORS.green : "rgba(255,255,255,0.1)",
+                borderColor: active ? COLORS.green : "rgba(255, 255, 255, 0.08)",
+                shadowColor: active ? COLORS.greenGlow : "transparent",
+                shadowOffset: { width: 0, height: 0 },
+                shadowOpacity: active ? 0.6 : 0,
+                shadowRadius: 8,
             }}
         >
-            <Text style={{ color: active ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "700" }}>
+            <Text style={{ color: active ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "800", letterSpacing: 0.5 }}>
                 {label}
             </Text>
-        </View>
+        </Animated.View>
     );
 }
 
@@ -413,35 +620,35 @@ function ModelDiscoveryPanel({
         <View
             style={{
                 backgroundColor: COLORS.inputBg,
-                borderRadius: 12,
+                borderRadius: 13,
                 borderWidth: 1,
                 borderColor: COLORS.cardBorder,
-                padding: 12,
-                marginTop: 8,
-                marginBottom: 8,
+                padding: 13,
+                marginTop: 10,
+                marginBottom: 10,
             }}
         >
-            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-                <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "700" }}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "800", letterSpacing: 0.3 }}>
                     Model Discovery ({tierLabel})
                 </Text>
                 {models.length > 0 && (
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                        <Text style={{ color: "#57F287", fontSize: 11, fontWeight: "700" }}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 9 }}>
+                        <Text style={{ color: "#57F287", fontSize: 11, fontWeight: "800" }}>
                             {models.length} ready
                         </Text>
                         <TouchableOpacity
                             onPress={runFetch}
                             style={{
-                                paddingHorizontal: 10,
-                                paddingVertical: 4,
+                                paddingHorizontal: 11,
+                                paddingVertical: 5,
                                 borderRadius: 10,
-                                backgroundColor: "rgba(14,165,233,0.22)",
+                                backgroundColor: "rgba(14, 165, 233, 0.22)",
                                 borderWidth: 1,
                                 borderColor: "#0EA5E9",
                             }}
                         >
-                            <Text style={{ color: "#38BDF8", fontSize: 11, fontWeight: "700" }}>
+                            <Text style={{ color: "#38BDF8", fontSize: 11, fontWeight: "800" }}>
                                 {loading ? "Refreshing..." : "Refresh"}
                             </Text>
                         </TouchableOpacity>
@@ -453,6 +660,7 @@ function ModelDiscoveryPanel({
                 <ActionButton
                     title={loading ? "Fetching Available Models..." : "Fetch Available Models"}
                     color="#0EA5E9"
+                    glow="rgba(14, 165, 233, 0.4)"
                     onPress={runFetch}
                 />
             ) : (
@@ -460,6 +668,7 @@ function ModelDiscoveryPanel({
                     <ActionButton
                         title={`Add All ${models.length} Available Models to ${tierLabel} Pool`}
                         color="#23A55A"
+                        glow={COLORS.greenGlow}
                         onPress={() => {
                             const added = onAddAllToPool(models);
                             showToast(
@@ -471,9 +680,9 @@ function ModelDiscoveryPanel({
                     />
                     <TouchableOpacity
                         onPress={() => setShowList(!showList)}
-                        style={{ alignItems: "center", paddingTop: 8, paddingBottom: 2 }}
+                        style={{ alignItems: "center", paddingTop: 10, paddingBottom: 2 }}
                     >
-                        <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "600" }}>
+                        <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "700" }}>
                             {showList ? "Hide Model List ▲" : `Pick Individual Model (${models.length}) ▼`}
                         </Text>
                     </TouchableOpacity>
@@ -481,18 +690,18 @@ function ModelDiscoveryPanel({
             )}
 
             {errMsg ? (
-                <Text style={{ color: "#F87171", fontSize: 11, marginTop: 6 }}>{errMsg}</Text>
+                <Text style={{ color: "#F87171", fontSize: 11, marginTop: 7 }}>{errMsg}</Text>
             ) : null}
 
             {models.length > 0 && showList && (
-                <View style={{ marginTop: 8 }}>
+                <View style={{ marginTop: 10 }}>
                     <FieldInput
                         label="Filter Models"
                         value={filter}
                         placeholder="Search e.g. flash, gpt, claude..."
                         onChange={setFilter}
                     />
-                    <View style={{ gap: 6 }}>
+                    <View style={{ gap: 7 }}>
                         {filtered.slice(0, 25).map((m) => {
                             const isActive = activeModel === m;
                             return (
@@ -503,10 +712,10 @@ function ModelDiscoveryPanel({
                                         showToast(`Selected ${m}`);
                                     }}
                                     style={{
-                                        paddingHorizontal: 10,
-                                        paddingVertical: 8,
-                                        borderRadius: 8,
-                                        backgroundColor: isActive ? COLORS.accentSoft : COLORS.cardBg,
+                                        paddingHorizontal: 11,
+                                        paddingVertical: 9,
+                                        borderRadius: 9,
+                                        backgroundColor: isActive ? COLORS.accentSoft : COLORS.cardBgSolid,
                                         borderWidth: 1,
                                         borderColor: isActive ? COLORS.accent : COLORS.cardBorder,
                                     }}
@@ -550,28 +759,29 @@ function ConnectedModelsPanel({
     const visibleModels = expanded ? models : models.slice(0, 4);
 
     return (
-        <View style={{ marginTop: 6 }}>
+        <View style={{ marginTop: 8 }}>
             <ActionButton
                 title={`+ Add Current Model to ${tierLabel} Pool`}
                 color="#5865F2"
+                glow={COLORS.accentGlow}
                 onPress={onAddCurrent}
             />
             {models.length > 0 && (
-                <View style={{ marginTop: 10, gap: 8 }}>
+                <View style={{ marginTop: 12, gap: 9 }}>
                     <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                        <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "700" }}>
+                        <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "800", letterSpacing: 0.3 }}>
                             {tierLabel} Pool: {activeCount}/{models.length} active
                         </Text>
                         <TouchableOpacity
                             onPress={onClearAll}
                             style={{
-                                paddingHorizontal: 10,
-                                paddingVertical: 4,
-                                borderRadius: 8,
-                                backgroundColor: "rgba(218,55,60,0.22)",
+                                paddingHorizontal: 11,
+                                paddingVertical: 5,
+                                borderRadius: 9,
+                                backgroundColor: "rgba(218, 55, 60, 0.22)",
                             }}
                         >
-                            <Text style={{ color: "#F87171", fontSize: 11, fontWeight: "700" }}>Clear Pool</Text>
+                            <Text style={{ color: "#F87171", fontSize: 11, fontWeight: "800" }}>Clear Pool</Text>
                         </TouchableOpacity>
                     </View>
                     {visibleModels.map((item) => (
@@ -579,53 +789,53 @@ function ConnectedModelsPanel({
                             key={item.id}
                             style={{
                                 backgroundColor: COLORS.inputBg,
-                                borderRadius: 10,
+                                borderRadius: 11,
                                 borderWidth: 1,
-                                borderColor: item.enabled ? "rgba(35,165,90,0.45)" : COLORS.cardBorder,
-                                padding: 10,
+                                borderColor: item.enabled ? "rgba(35, 165, 90, 0.45)" : COLORS.cardBorder,
+                                padding: 11,
                             }}
                         >
-                            <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "700" }}>
+                            <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "800" }}>
                                 {item.provider}:{item.modelId}
                             </Text>
-                            <Text numberOfLines={1} style={{ color: COLORS.muted, fontSize: 11, marginTop: 2 }}>
+                            <Text numberOfLines={1} style={{ color: COLORS.muted, fontSize: 11, marginTop: 3 }}>
                                 {item.baseUrl || "Default Base URL"} • {item.apiKey ? "Custom Key" : "Inherited/No Key"}
                             </Text>
-                            <View style={{ flexDirection: "row", gap: 6, marginTop: 8 }}>
+                            <View style={{ flexDirection: "row", gap: 7, marginTop: 10 }}>
                                 <TouchableOpacity
                                     onPress={() => onToggle(item.id)}
                                     style={{
-                                        paddingHorizontal: 10,
-                                        paddingVertical: 5,
-                                        borderRadius: 8,
-                                        backgroundColor: item.enabled ? "rgba(35,165,90,0.22)" : "rgba(255,255,255,0.08)",
+                                        paddingHorizontal: 11,
+                                        paddingVertical: 6,
+                                        borderRadius: 9,
+                                        backgroundColor: item.enabled ? "rgba(35, 165, 90, 0.22)" : "rgba(255, 255, 255, 0.06)",
                                     }}
                                 >
-                                    <Text style={{ color: item.enabled ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "700" }}>
+                                    <Text style={{ color: item.enabled ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "800" }}>
                                         {item.enabled ? "ON" : "OFF"}
                                     </Text>
                                 </TouchableOpacity>
                                 <TouchableOpacity
                                     onPress={() => onTest(item)}
                                     style={{
-                                        paddingHorizontal: 10,
-                                        paddingVertical: 5,
-                                        borderRadius: 8,
+                                        paddingHorizontal: 11,
+                                        paddingVertical: 6,
+                                        borderRadius: 9,
                                         backgroundColor: COLORS.accentSoft,
                                     }}
                                 >
-                                    <Text style={{ color: "#FFFFFF", fontSize: 11, fontWeight: "700" }}>Test</Text>
+                                    <Text style={{ color: "#FFFFFF", fontSize: 11, fontWeight: "800" }}>Test</Text>
                                 </TouchableOpacity>
                                 <TouchableOpacity
                                     onPress={() => onRemove(item.id)}
                                     style={{
-                                        paddingHorizontal: 10,
-                                        paddingVertical: 5,
-                                        borderRadius: 8,
-                                        backgroundColor: "rgba(218,55,60,0.22)",
+                                        paddingHorizontal: 11,
+                                        paddingVertical: 6,
+                                        borderRadius: 9,
+                                        backgroundColor: "rgba(218, 55, 60, 0.22)",
                                     }}
                                 >
-                                    <Text style={{ color: "#F87171", fontSize: 11, fontWeight: "700" }}>Remove</Text>
+                                    <Text style={{ color: "#F87171", fontSize: 11, fontWeight: "800" }}>Remove</Text>
                                 </TouchableOpacity>
                             </View>
                         </View>
@@ -633,9 +843,9 @@ function ConnectedModelsPanel({
                     {models.length > 4 && (
                         <TouchableOpacity
                             onPress={() => setExpanded(!expanded)}
-                            style={{ alignItems: "center", paddingVertical: 4 }}
+                            style={{ alignItems: "center", paddingVertical: 5 }}
                         >
-                            <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "600" }}>
+                            <Text style={{ color: COLORS.muted, fontSize: 12, fontWeight: "700" }}>
                                 {expanded ? "Show Fewer ▲" : `Show All ${models.length} Connected Models ▼`}
                             </Text>
                         </TouchableOpacity>
@@ -694,7 +904,7 @@ function ServerTargetAndImagePanel({
 
     const pickGuild = (g: DetectedGuild) => {
         setSelectedGuildId(g.id);
-        const defaultCh = g.channels[0]; // general is sorted first
+        const defaultCh = g.channels[0];
         const nextId = defaultCh?.id || "";
         setSelectedChannelId(nextId);
         if (nextId) setTargetChannelId(nextId);
@@ -752,29 +962,30 @@ function ServerTargetAndImagePanel({
     return (
         <View
             style={{
-                backgroundColor: "rgba(88,101,242,0.08)",
+                backgroundColor: "rgba(88, 101, 242, 0.08)",
                 borderWidth: 1,
-                borderColor: "rgba(88,101,242,0.28)",
-                borderRadius: 12,
-                padding: 10,
-                marginVertical: 10,
+                borderColor: "rgba(88, 101, 242, 0.28)",
+                borderRadius: 13,
+                padding: 12,
+                marginVertical: 12,
             }}
         >
-            <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "700", marginBottom: 4 }}>
+            <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "800", marginBottom: 5, letterSpacing: 0.3 }}>
                 Server Detector, Direct AI Send & Image Target
             </Text>
-            <Text style={{ color: COLORS.muted, fontSize: 11, marginBottom: 8 }}>
+            <Text style={{ color: COLORS.muted, fontSize: 11, marginBottom: 10, lineHeight: 15 }}>
                 Detect servers, auto-pick #general, add to AI auto-reply, or send AI text / Nvidia SD3 images directly.
             </Text>
 
             <ActionButton
                 title={scanned ? `Refresh Detected Servers (${guilds.length})` : "Detect Servers & Channels"}
                 color="#6366F1"
+                glow="rgba(99, 102, 241, 0.4)"
                 onPress={detect}
             />
 
             {guilds.length > 0 && (
-                <View style={{ marginTop: 8 }}>
+                <View style={{ marginTop: 10 }}>
                     {guilds.length > 6 && (
                         <FieldInput
                             label="Filter Servers"
@@ -804,36 +1015,36 @@ function ServerTargetAndImagePanel({
                         />
                     )}
                     {selectedGuild && (
-                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 7, marginBottom: 12 }}>
                             {selectedChannel && (
                                 <>
                                     <TouchableOpacity
                                         onPress={() => onAddChannelAlways(selectedChannel.id, `#${selectedChannel.name}`)}
                                         style={{
-                                            paddingHorizontal: 10,
-                                            paddingVertical: 7,
-                                            borderRadius: 8,
-                                            backgroundColor: "rgba(35,165,90,0.25)",
+                                            paddingHorizontal: 11,
+                                            paddingVertical: 8,
+                                            borderRadius: 9,
+                                            backgroundColor: "rgba(35, 165, 90, 0.25)",
                                             borderWidth: 1,
                                             borderColor: COLORS.green,
                                         }}
                                     >
-                                        <Text style={{ color: "#86EFAC", fontSize: 11, fontWeight: "700" }}>
+                                        <Text style={{ color: "#86EFAC", fontSize: 11, fontWeight: "800" }}>
                                             {`+ Add #${selectedChannel.name} (Always Reply)`}
                                         </Text>
                                     </TouchableOpacity>
                                     <TouchableOpacity
                                         onPress={() => onAddChannelMention(selectedChannel.id, `#${selectedChannel.name}`)}
                                         style={{
-                                            paddingHorizontal: 10,
-                                            paddingVertical: 7,
-                                            borderRadius: 8,
-                                            backgroundColor: "rgba(88,101,242,0.24)",
+                                            paddingHorizontal: 11,
+                                            paddingVertical: 8,
+                                            borderRadius: 9,
+                                            backgroundColor: "rgba(88, 101, 242, 0.24)",
                                             borderWidth: 1,
                                             borderColor: COLORS.accent,
                                         }}
                                     >
-                                        <Text style={{ color: "#C7D2FE", fontSize: 11, fontWeight: "700" }}>
+                                        <Text style={{ color: "#C7D2FE", fontSize: 11, fontWeight: "800" }}>
                                             {`+ Add #${selectedChannel.name} (Mention)`}
                                         </Text>
                                     </TouchableOpacity>
@@ -842,15 +1053,15 @@ function ServerTargetAndImagePanel({
                             <TouchableOpacity
                                 onPress={() => onAddServerMention(selectedGuild.id, selectedGuild.name)}
                                 style={{
-                                    paddingHorizontal: 10,
-                                    paddingVertical: 7,
-                                    borderRadius: 8,
-                                    backgroundColor: "rgba(168,85,247,0.24)",
+                                    paddingHorizontal: 11,
+                                    paddingVertical: 8,
+                                    borderRadius: 9,
+                                    backgroundColor: "rgba(168, 85, 247, 0.24)",
                                     borderWidth: 1,
                                     borderColor: "#A855F7",
                                 }}
                             >
-                                <Text style={{ color: "#E9D5FF", fontSize: 11, fontWeight: "700" }}>
+                                <Text style={{ color: "#E9D5FF", fontSize: 11, fontWeight: "800" }}>
                                     {`+ Add Server "${selectedGuild.name}" (Mention)`}
                                 </Text>
                             </TouchableOpacity>
@@ -859,7 +1070,7 @@ function ServerTargetAndImagePanel({
                 </View>
             )}
 
-            <View style={{ marginTop: 6 }}>
+            <View style={{ marginTop: 8 }}>
                 <FieldInput
                     label="Target Channel / DM ID (AI Send & Image Gen)"
                     value={targetChannelId}
@@ -867,34 +1078,34 @@ function ServerTargetAndImagePanel({
                     onChange={setTargetChannelId}
                 />
                 {activeTargetId ? (
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 7, marginBottom: 10 }}>
                         <TouchableOpacity
                             onPress={() => onAddChannelAlways(activeTargetId, activeTargetId)}
                             style={{
-                                paddingHorizontal: 10,
-                                paddingVertical: 6,
-                                borderRadius: 8,
-                                backgroundColor: "rgba(35,165,90,0.2)",
+                                paddingHorizontal: 11,
+                                paddingVertical: 7,
+                                borderRadius: 9,
+                                backgroundColor: "rgba(35, 165, 90, 0.2)",
                                 borderWidth: 1,
-                                borderColor: "rgba(35,165,90,0.6)",
+                                borderColor: "rgba(35, 165, 90, 0.6)",
                             }}
                         >
-                            <Text style={{ color: "#86EFAC", fontSize: 11, fontWeight: "700" }}>
+                            <Text style={{ color: "#86EFAC", fontSize: 11, fontWeight: "800" }}>
                                 + Add Target ID → Always Reply
                             </Text>
                         </TouchableOpacity>
                         <TouchableOpacity
                             onPress={() => onAddChannelMention(activeTargetId, activeTargetId)}
                             style={{
-                                paddingHorizontal: 10,
-                                paddingVertical: 6,
-                                borderRadius: 8,
-                                backgroundColor: "rgba(88,101,242,0.2)",
+                                paddingHorizontal: 11,
+                                paddingVertical: 7,
+                                borderRadius: 9,
+                                backgroundColor: "rgba(88, 101, 242, 0.2)",
                                 borderWidth: 1,
-                                borderColor: "rgba(88,101,242,0.6)",
+                                borderColor: "rgba(88, 101, 242, 0.6)",
                             }}
                         >
-                            <Text style={{ color: "#C7D2FE", fontSize: 11, fontWeight: "700" }}>
+                            <Text style={{ color: "#C7D2FE", fontSize: 11, fontWeight: "800" }}>
                                 + Target ID → Mention Reply
                             </Text>
                         </TouchableOpacity>
@@ -907,11 +1118,12 @@ function ServerTargetAndImagePanel({
                     multiline
                     onChange={setPrompt}
                 />
-                <View style={{ flexDirection: "row", gap: 8 }}>
+                <View style={{ flexDirection: "row", gap: 9 }}>
                     <View style={{ flex: 1 }}>
                         <ActionButton
                             title={busy === "ai" ? "Sending AI..." : "Send AI Message"}
                             color="#8B5CF6"
+                            glow={COLORS.purpleGlow}
                             onPress={handleSendAi}
                         />
                     </View>
@@ -919,12 +1131,13 @@ function ServerTargetAndImagePanel({
                         <ActionButton
                             title={busy === "img" ? "Generating..." : "Generate Image"}
                             color="#EC4899"
+                            glow={COLORS.pinkGlow}
                             onPress={handleSendImage}
                         />
                     </View>
                 </View>
                 {status ? (
-                    <View style={{ marginTop: 8 }}>
+                    <View style={{ marginTop: 10 }}>
                         <Codeblock>{status}</Codeblock>
                     </View>
                 ) : null}
@@ -1017,34 +1230,39 @@ export default function Settings() {
 
     return (
         <ScrollView
-            style={{ flex: 1 }}
-            contentContainerStyle={{ paddingBottom: 32 }}
+            style={{ flex: 1, backgroundColor: "#0D0E12" }}
+            contentContainerStyle={{ paddingBottom: 36 }}
             keyboardShouldPersistTaps="handled"
         >
-            {/* Stylish Header Banner */}
+            {/* Animated Header Banner with Glassmorphism */}
             <View
                 style={{
-                    margin: 12,
-                    padding: 16,
-                    borderRadius: 16,
-                    backgroundColor: "#171A29",
+                    margin: 14,
+                    padding: 18,
+                    borderRadius: 18,
+                    backgroundColor: "rgba(23, 26, 41, 0.75)",
                     borderWidth: 1,
-                    borderColor: "rgba(88,101,242,0.45)",
+                    borderColor: "rgba(88, 101, 242, 0.4)",
+                    shadowColor: COLORS.accentGlow,
+                    shadowOffset: { width: 0, height: 6 },
+                    shadowOpacity: 0.4,
+                    shadowRadius: 16,
+                    elevation: 10,
                 }}
             >
                 <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
                     <View>
-                        <Text style={{ color: "#FFFFFF", fontSize: 20, fontWeight: "800", letterSpacing: 0.4 }}>
-                            CHROLO
+                        <Text style={{ color: "#FFFFFF", fontSize: 22, fontWeight: "900", letterSpacing: 1 }}>
+                            ⚡ CHROLO
                         </Text>
-                        <Text style={{ color: COLORS.muted, fontSize: 12, marginTop: 2 }}>
+                        <Text style={{ color: COLORS.muted, fontSize: 12, marginTop: 3, letterSpacing: 0.3 }}>
                             Revenge Command & Automation Suite
                         </Text>
                     </View>
                     <StatusPill label={s.masterEnabled ? "ACTIVE" : "PAUSED"} active={s.masterEnabled} />
                 </View>
 
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 12 }}>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 7, marginTop: 14 }}>
                     <StatusPill label={`AFK: ${s.afk.isOn ? "ON" : "OFF"}`} active={s.afk.isOn} />
                     <StatusPill label={`RPC: ${s.rpc.enabled ? "ON" : "OFF"}`} active={s.rpc.enabled} />
                     <StatusPill
@@ -1058,30 +1276,34 @@ export default function Settings() {
                 </View>
             </View>
 
-            {/* Horizontal Pill Tabs */}
+            {/* Horizontal Animated Tab Pills */}
             <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
-                contentContainerStyle={{ paddingHorizontal: 12, paddingBottom: 12, gap: 8 }}
+                contentContainerStyle={{ paddingHorizontal: 14, paddingBottom: 14, gap: 9 }}
             >
                 {TABS.map((t) => {
                     const active = tab === t.key;
                     return (
                         <TouchableOpacity
                             key={t.key}
-                            activeOpacity={0.8}
+                            activeOpacity={0.7}
                             onPress={() => setTab(t.key)}
                             style={{
-                                paddingHorizontal: 15,
-                                paddingVertical: 8,
-                                borderRadius: 20,
+                                paddingHorizontal: 17,
+                                paddingVertical: 10,
+                                borderRadius: 22,
                                 backgroundColor: active ? COLORS.accent : COLORS.cardBg,
                                 borderWidth: 1,
                                 borderColor: active ? COLORS.accent : COLORS.cardBorder,
+                                shadowColor: active ? COLORS.accentGlow : "transparent",
+                                shadowOffset: { width: 0, height: 0 },
+                                shadowOpacity: active ? 0.6 : 0,
+                                shadowRadius: 10,
                             }}
                         >
-                            <Text style={{ color: active ? "#FFFFFF" : COLORS.muted, fontWeight: "700", fontSize: 13 }}>
-                                {t.label}
+                            <Text style={{ color: active ? "#FFFFFF" : COLORS.muted, fontWeight: "800", fontSize: 13, letterSpacing: 0.5 }}>
+                                {t.icon} {t.label}
                             </Text>
                         </TouchableOpacity>
                     );
@@ -1090,7 +1312,7 @@ export default function Settings() {
 
             {tab === "general" && (
                 <>
-                    <SectionCard title="Core Controls">
+                    <GlassCard title="Core Controls">
                         <ToggleRow
                             label="Enable Chrolo"
                             subLabel="Master switch for chat handlers, AFK, AI, and automations."
@@ -1118,7 +1340,7 @@ export default function Settings() {
                                 forceUpdate();
                             }}
                         />
-                        <View style={{ marginTop: 10 }}>
+                        <View style={{ marginTop: 12 }}>
                             <FieldInput
                                 label="Chat Prefix"
                                 value={s.prefix}
@@ -1138,9 +1360,9 @@ export default function Settings() {
                                 />
                             )}
                         </View>
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard title="Chat Utilities" accent="#00A8FC">
+                    <GlassCard title="Chat Utilities" accent="#00A8FC" accentGlow="rgba(0, 168, 252, 0.4)">
                         <ToggleRow
                             label="Auto Calculator"
                             subLabel="Evaluates math expressions like 25*(4+2) in chat."
@@ -1186,9 +1408,9 @@ export default function Settings() {
                                 forceUpdate();
                             }}
                         />
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard title="AFK Mode & Mention Logs" accent={COLORS.amber}>
+                    <GlassCard title="AFK Mode & Mention Logs" accent={COLORS.amber} accentGlow={COLORS.amberGlow}>
                         <ToggleRow
                             label="AFK Auto-Reply"
                             subLabel="Auto-reply when mentioned or DMed (5 min cooldown per user)."
@@ -1209,7 +1431,7 @@ export default function Settings() {
                                 forceUpdate();
                             }}
                         />
-                        <View style={{ marginTop: 10 }}>
+                        <View style={{ marginTop: 12 }}>
                             <FieldInput
                                 label="AFK Reason"
                                 value={s.afk.reason}
@@ -1230,6 +1452,7 @@ export default function Settings() {
                                 <ActionButton
                                     title="Clear AFK Logs"
                                     color={COLORS.danger}
+                                    glow={COLORS.dangerGlow}
                                     onPress={() => {
                                         s.afk.logs = [];
                                         forceUpdate();
@@ -1238,13 +1461,13 @@ export default function Settings() {
                                 />
                             </>
                         )}
-                    </SectionCard>
+                    </GlassCard>
                 </>
             )}
 
             {tab === "rpc" && (
                 <>
-                    <SectionCard title="Rich Presence Status" subtitle={rpcSummary} accent={COLORS.green}>
+                    <GlassCard title="Rich Presence Status" subtitle={rpcSummary} accent={COLORS.green} accentGlow={COLORS.greenGlow}>
                         <ToggleRow
                             label="Enable RPC"
                             subLabel="Broadcasts Rich Presence via Discord LOCAL_ACTIVITY_UPDATE."
@@ -1260,7 +1483,7 @@ export default function Settings() {
                                 forceUpdate();
                             }}
                         />
-                        <View style={{ marginTop: 10 }}>
+                        <View style={{ marginTop: 12 }}>
                             <ChipRow
                                 label="Activity Type"
                                 options={ACTIVITY_TYPES}
@@ -1304,12 +1527,13 @@ export default function Settings() {
                                 }}
                             />
                         </View>
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard
+                    <GlassCard
                         title="Platform & App Spoofing"
                         subtitle="Displays PlayStation 5 (PS5 tag) or Crunchyroll app badges on your RPC."
                         accent="#0070D1"
+                        accentGlow="rgba(0, 112, 209, 0.4)"
                     >
                         <ToggleRow
                             label="Enable App / Platform Spoofing"
@@ -1327,14 +1551,14 @@ export default function Settings() {
                             }}
                         />
 
-                        <View style={{ flexDirection: "row", gap: 8, marginTop: 10, marginBottom: 12 }}>
+                        <View style={{ flexDirection: "row", gap: 9, marginTop: 12, marginBottom: 14 }}>
                             {(["playstation", "crunchyroll"] as const).map((key) => {
                                 const app = SPOOF_APPS[key];
                                 const active = s.rpc.spoofEnabled && s.rpc.spoofType === key;
                                 return (
                                     <TouchableOpacity
                                         key={key}
-                                        activeOpacity={0.8}
+                                        activeOpacity={0.75}
                                         onPress={() => {
                                             s.rpc.spoofEnabled = true;
                                             s.rpc.spoofType = key;
@@ -1347,22 +1571,22 @@ export default function Settings() {
                                         style={{
                                             flex: 1,
                                             alignItems: "center",
-                                            paddingVertical: 12,
-                                            paddingHorizontal: 8,
-                                            borderRadius: 12,
-                                            backgroundColor: active ? "rgba(0,112,209,0.22)" : COLORS.inputBg,
+                                            paddingVertical: 14,
+                                            paddingHorizontal: 10,
+                                            borderRadius: 13,
+                                            backgroundColor: active ? "rgba(0, 112, 209, 0.22)" : COLORS.inputBg,
                                             borderWidth: 1.5,
                                             borderColor: active ? "#0070D1" : COLORS.inputBorder,
                                         }}
                                     >
                                         <Image
                                             source={{ uri: app.icon }}
-                                            style={{ width: 34, height: 34, borderRadius: 8, marginBottom: 6 }}
+                                            style={{ width: 36, height: 36, borderRadius: 9, marginBottom: 7 }}
                                         />
-                                        <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "700" }}>
+                                        <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "800" }}>
                                             {app.name}
                                         </Text>
-                                        <Text style={{ color: COLORS.muted, fontSize: 10, marginTop: 2 }}>
+                                        <Text style={{ color: COLORS.muted, fontSize: 10, marginTop: 3 }}>
                                             {key === "playstation" ? "Adds PS5 Tag" : "App Override"}
                                         </Text>
                                     </TouchableOpacity>
@@ -1380,12 +1604,13 @@ export default function Settings() {
                                 if (s.rpc.enabled) void applyRpc();
                             }}
                         />
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard
+                    <GlassCard
                         title="Game Spoofing"
                         subtitle="Overrides custom fields above with a native game presence + PS5 tag."
                         accent="#FF6B81"
+                        accentGlow="rgba(255, 107, 129, 0.4)"
                     >
                         <ToggleRow
                             label="Enable Game Spoofing"
@@ -1407,9 +1632,9 @@ export default function Settings() {
                             style={{
                                 flexDirection: "row",
                                 flexWrap: "wrap",
-                                gap: 8,
-                                marginTop: 10,
-                                opacity: s.rpc.gameSpoofing ? 1 : 0.65,
+                                gap: 9,
+                                marginTop: 12,
+                                opacity: s.rpc.gameSpoofing ? 1 : 0.6,
                             }}
                         >
                             {Object.entries(SPOOF_GAMES).map(([key, g]) => {
@@ -1417,7 +1642,7 @@ export default function Settings() {
                                 return (
                                     <TouchableOpacity
                                         key={key}
-                                        activeOpacity={0.8}
+                                        activeOpacity={0.75}
                                         onPress={() => {
                                             s.rpc.gameSpoofing = true;
                                             s.rpc.selectedGame = key;
@@ -1430,21 +1655,21 @@ export default function Settings() {
                                             width: "48%",
                                             flexDirection: "row",
                                             alignItems: "center",
-                                            padding: 9,
-                                            borderRadius: 10,
-                                            backgroundColor: active ? "rgba(255,107,129,0.18)" : COLORS.inputBg,
+                                            padding: 10,
+                                            borderRadius: 11,
+                                            backgroundColor: active ? "rgba(255, 107, 129, 0.18)" : COLORS.inputBg,
                                             borderWidth: 1.5,
                                             borderColor: active ? "#FF6B81" : COLORS.inputBorder,
                                         }}
                                     >
                                         <Image
                                             source={{ uri: g.img }}
-                                            style={{ width: 28, height: 28, borderRadius: 6, marginRight: 8 }}
+                                            style={{ width: 30, height: 30, borderRadius: 7, marginRight: 9 }}
                                         />
                                         <View style={{ flex: 1 }}>
                                             <Text
                                                 numberOfLines={1}
-                                                style={{ color: COLORS.text, fontSize: 12, fontWeight: "700" }}
+                                                style={{ color: COLORS.text, fontSize: 12, fontWeight: "800" }}
                                             >
                                                 {g.name}
                                             </Text>
@@ -1454,9 +1679,9 @@ export default function Settings() {
                                 );
                             })}
                         </View>
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard title="Time & Progress Bar (Spotify Style)" accent="#1DB954">
+                    <GlassCard title="Time & Progress Bar (Spotify Style)" accent="#1DB954" accentGlow="rgba(29, 185, 84, 0.4)">
                         <ToggleRow
                             label="Enable Progress Bar"
                             subLabel="Shows elapsed / total duration progress bar on your activity."
@@ -1467,7 +1692,7 @@ export default function Settings() {
                                 forceUpdate();
                             }}
                         />
-                        <View style={{ marginTop: 10 }}>
+                        <View style={{ marginTop: 12 }}>
                             <FieldInput
                                 label="Start Elapsed Offset (0 = now)"
                                 value={String(s.rpc.startOffsetVal || "")}
@@ -1517,9 +1742,9 @@ export default function Settings() {
                                 </>
                             )}
                         </View>
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard title="Images & Interactive Buttons">
+                    <GlassCard title="Images & Interactive Buttons">
                         <FieldInput
                             label="Large Image URL or Asset Key"
                             value={s.rpc.largeImage}
@@ -1588,6 +1813,7 @@ export default function Settings() {
                         <ActionButton
                             title="Apply & Save RPC"
                             color={COLORS.green}
+                            glow={COLORS.greenGlow}
                             onPress={() => {
                                 s.rpc.enabled = true;
                                 startRpcLoop();
@@ -1599,6 +1825,7 @@ export default function Settings() {
                         <ActionButton
                             title="Clear RPC"
                             color={COLORS.danger}
+                            glow={COLORS.dangerGlow}
                             onPress={() => {
                                 s.rpc.enabled = false;
                                 stopRpcLoop();
@@ -1607,16 +1834,17 @@ export default function Settings() {
                                 showToast("RPC cleared");
                             }}
                         />
-                    </SectionCard>
+                    </GlassCard>
                 </>
             )}
 
             {tab === "ai" && (
                 <>
-                    <SectionCard
+                    <GlassCard
                         title="Fast Model (Primary)"
                         subtitle="Connect OpenAI, Gemini, Anthropic, Groq, OpenRouter, DeepSeek, Ollama, or any Base URL."
                         accent="#A855F7"
+                        accentGlow={COLORS.purpleGlow}
                     >
                         <ChipRow
                             label="Provider"
@@ -1724,6 +1952,7 @@ export default function Settings() {
                         <ActionButton
                             title="Test Fast Model"
                             color="#A855F7"
+                            glow={COLORS.purpleGlow}
                             onPress={() => {
                                 setAiTestOut("Testing Fast model...");
                                 testAiTier("fast")
@@ -1739,16 +1968,17 @@ export default function Settings() {
                             }}
                         />
                         {aiTestOut ? (
-                            <View style={{ marginTop: 8 }}>
+                            <View style={{ marginTop: 10 }}>
                                 <Codeblock>{aiTestOut}</Codeblock>
                             </View>
                         ) : null}
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard
+                    <GlassCard
                         title="Deep Model & Smart Routing"
                         subtitle="Optional heavier model for complex prompts, code, !!prefix, or automatic error fallback."
                         accent="#EC4899"
+                        accentGlow={COLORS.pinkGlow}
                     >
                         <ToggleRow
                             label="Auto Route (Fast ↔ Deep)"
@@ -1789,7 +2019,7 @@ export default function Settings() {
                                 forceUpdate();
                             }}
                         />
-                        <View style={{ marginTop: 10 }}>
+                        <View style={{ marginTop: 12 }}>
                             <ChipRow
                                 label="Multi-Model Strategy (when >1 Fast or Deep model connected)"
                                 options={[
@@ -1908,6 +2138,7 @@ export default function Settings() {
                             <ActionButton
                                 title="Disable Deep Model"
                                 color="#4E5058"
+                                glow="rgba(78, 80, 88, 0.3)"
                                 onPress={() => {
                                     s.ai.deepModel = "";
                                     s.ai.deepBaseUrl = "";
@@ -1918,6 +2149,7 @@ export default function Settings() {
                             <ActionButton
                                 title="Test Deep Model"
                                 color="#EC4899"
+                                glow={COLORS.pinkGlow}
                                 onPress={() => {
                                     setAiTestOut("Testing Deep model...");
                                     testAiTier("deep")
@@ -1933,12 +2165,13 @@ export default function Settings() {
                                 }}
                             />
                         </View>
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard
+                    <GlassCard
                         title="AI Tools & Context"
                         subtitle="Web search, URL reading, vision, reply quotes, and message batching."
                         accent="#06B6D4"
+                        accentGlow={COLORS.cyanGlow}
                     >
                         <ToggleRow
                             label="Contextual System Prompt"
@@ -2001,7 +2234,7 @@ export default function Settings() {
                             }}
                         />
                         {s.ai.enableBraveSearch && (
-                            <View style={{ marginTop: 8 }}>
+                            <View style={{ marginTop: 10 }}>
                                 <FieldInput
                                     label="Brave Search API Key"
                                     value={s.ai.braveApiKey}
@@ -2033,7 +2266,7 @@ export default function Settings() {
                             }}
                         />
                         {s.ai.enableBatching && (
-                            <View style={{ marginTop: 8 }}>
+                            <View style={{ marginTop: 10 }}>
                                 <FieldInput
                                     label="Batch Window (seconds)"
                                     value={String(s.ai.batchWindowSec || 4)}
@@ -2044,12 +2277,13 @@ export default function Settings() {
                                 />
                             </View>
                         )}
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard
+                    <GlassCard
                         title="Where AI Replies, Targeting & Image Gen"
                         subtitle="Configure DM/Server reply modes, detect servers (#general), target channels, and send AI messages or SD3 images."
                         accent="#A855F7"
+                        accentGlow={COLORS.purpleGlow}
                     >
                         <ChipRow
                             label="Direct Messages (DMs)"
@@ -2098,6 +2332,7 @@ export default function Settings() {
                             <ActionButton
                                 title="Disable Legacy Global Mode (Stop Replying Everywhere)"
                                 color={COLORS.danger}
+                                glow={COLORS.dangerGlow}
                                 onPress={() => {
                                     s.ai.global = false;
                                     forceUpdate();
@@ -2187,14 +2422,15 @@ export default function Settings() {
                         <ActionButton
                             title="Clear AI Chat History"
                             color={COLORS.danger}
+                            glow={COLORS.dangerGlow}
                             onPress={() => {
                                 s.ai.history = {};
                                 showToast("AI conversation history cleared");
                             }}
                         />
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard title="AI Persona & Behavior" accent="#A855F7">
+                    <GlassCard title="AI Persona & Behavior" accent="#A855F7" accentGlow={COLORS.purpleGlow}>
                         <ToggleRow
                             label="Disable Reply Ping"
                             subLabel="Send AI responses without replying/pinging the user."
@@ -2204,7 +2440,7 @@ export default function Settings() {
                                 forceUpdate();
                             }}
                         />
-                        <View style={{ marginTop: 10 }}>
+                        <View style={{ marginTop: 12 }}>
                             <FieldInput
                                 label="AI Name"
                                 value={s.ai.aiName}
@@ -2245,20 +2481,22 @@ export default function Settings() {
                                 }}
                             />
                         </View>
-                    </SectionCard>
+                    </GlassCard>
                 </>
             )}
 
             {tab === "tools" && (
                 <>
-                    <SectionCard
+                    <GlassCard
                         title="Discord Quest Auto-Completer"
                         subtitle={`Status: ${questRunner.running ? "Running..." : "Idle"} • Supports Video, Mobile Video, Desktop/Xbox/PS Play, Activity & Achievements`}
                         accent={COLORS.green}
+                        accentGlow={COLORS.greenGlow}
                     >
                         <ActionButton
                             title={questRunner.running ? "Quest Runner Active..." : "Start Active Quests"}
                             color={COLORS.green}
+                            glow={COLORS.greenGlow}
                             onPress={() => {
                                 if (!questRunner.running) void questRunner.runAllValid();
                             }}
@@ -2266,6 +2504,7 @@ export default function Settings() {
                         <ActionButton
                             title="Claim Completed Rewards"
                             color={COLORS.accent}
+                            glow={COLORS.accentGlow}
                             onPress={() => {
                                 questRunner.claimAllRewards().then((msg) => showToast(msg));
                             }}
@@ -2273,16 +2512,17 @@ export default function Settings() {
                         <ActionButton
                             title="Stop Quest Runner"
                             color={COLORS.danger}
+                            glow={COLORS.dangerGlow}
                             onPress={() => questRunner.stopAll()}
                         />
                         {questRunner.logs.length > 0 && (
-                            <View style={{ marginTop: 10 }}>
+                            <View style={{ marginTop: 12 }}>
                                 <Codeblock>{questRunner.logs.slice(0, 12).join("\n")}</Codeblock>
                             </View>
                         )}
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard title="Server Cloner" accent="#F97316">
+                    <GlassCard title="Server Cloner" accent="#F97316" accentGlow="rgba(249, 115, 22, 0.4)">
                         <FieldInput
                             label="Source Guild ID"
                             value={cloneSrc}
@@ -2313,6 +2553,8 @@ export default function Settings() {
                         />
                         <ActionButton
                             title={serverCloner.running ? "Cloning in Progress..." : "Start Server Clone"}
+                            color="#F97316"
+                            glow="rgba(249, 115, 22, 0.4)"
                             onPress={() => {
                                 if (!cloneSrc.trim() || !cloneDst.trim()) {
                                     showToast("Enter both Source and Target Guild IDs");
@@ -2332,20 +2574,21 @@ export default function Settings() {
                         <ActionButton
                             title="Stop Cloner"
                             color={COLORS.danger}
+                            glow={COLORS.dangerGlow}
                             onPress={() => serverCloner.stop()}
                         />
                         {serverCloner.logs.length > 0 && (
-                            <View style={{ marginTop: 10 }}>
+                            <View style={{ marginTop: 12 }}>
                                 <Codeblock>{serverCloner.logs.slice(0, 15).join("\n")}</Codeblock>
                             </View>
                         )}
-                    </SectionCard>
+                    </GlassCard>
                 </>
             )}
 
             {tab === "auto" && (
                 <>
-                    <SectionCard title="Clipboard Snippets (/chrolo-clip)">
+                    <GlassCard title="Clipboard Snippets (/chrolo-clip)">
                         <FieldInput
                             label="Trigger Key"
                             value={clipKey}
@@ -2382,9 +2625,9 @@ export default function Settings() {
                                 }}
                             />
                         ))}
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard title="Auto-Reactions" accent={COLORS.amber}>
+                    <GlassCard title="Auto-Reactions" accent={COLORS.amber} accentGlow={COLORS.amberGlow}>
                         <ToggleRow
                             label="Global Auto-Reactions"
                             value={s.reactions.global}
@@ -2394,7 +2637,7 @@ export default function Settings() {
                                 forceUpdate();
                             }}
                         />
-                        <View style={{ marginTop: 10 }}>
+                        <View style={{ marginTop: 12 }}>
                             <FieldInput
                                 label="Text Trigger (or User ID)"
                                 value={reactTrigger}
@@ -2424,6 +2667,7 @@ export default function Settings() {
                         <ActionButton
                             title="Add User ID Reaction Trigger"
                             color="#3B82F6"
+                            glow="rgba(59, 130, 246, 0.4)"
                             onPress={() => {
                                 if (!reactTrigger.trim() || !reactEmoji.trim()) return;
                                 const list = s.reactions.userTriggers[reactTrigger.trim()] || [];
@@ -2457,9 +2701,9 @@ export default function Settings() {
                                 }}
                             />
                         ))}
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard title="Auto-Message Timers">
+                    <GlassCard title="Auto-Message Timers">
                         <FieldInput label="Channel ID" value={autoCh} onChange={setAutoCh} />
                         <FieldInput label="Message" value={autoMsgText} multiline onChange={setAutoMsgText} />
                         <FieldInput
@@ -2498,9 +2742,9 @@ export default function Settings() {
                                 }}
                             />
                         ))}
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard title="Channel Mirror">
+                    <GlassCard title="Channel Mirror">
                         <FieldInput label="Source Channel ID" value={mirrorSrc} onChange={setMirrorSrc} />
                         <FieldInput
                             label="Target Channel ID (if no webhook)"
@@ -2536,9 +2780,9 @@ export default function Settings() {
                                 }}
                             />
                         ))}
-                    </SectionCard>
+                    </GlassCard>
 
-                    <SectionCard title="Text Welcomer">
+                    <GlassCard title="Text Welcomer">
                         <FieldInput label="Guild ID" value={welcomeGuild} onChange={setWelcomeGuild} />
                         <FieldInput label="Welcome Channel ID" value={welcomeCh} onChange={setWelcomeCh} />
                         <FieldInput
@@ -2570,7 +2814,7 @@ export default function Settings() {
                                 }}
                             />
                         ))}
-                    </SectionCard>
+                    </GlassCard>
                 </>
             )}
         </ScrollView>

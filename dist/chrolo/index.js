@@ -140,8 +140,10 @@ function base64ToBytes(base64) {
     const len = clean.length;
     if (!len)
         return new Uint8Array(0);
+    if (len % 4 === 1)
+        return new Uint8Array(0);
     const pad = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
-    const out = new Uint8Array((len * 3) / 4 - pad);
+    const out = new Uint8Array(Math.max(0, Math.floor((len * 3) / 4 - pad)));
     const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let p = 0;
     for (let i = 0; i < len; i += 4) {
@@ -477,6 +479,13 @@ function initStorage() {
         plugin.storage.ai.fastModels = [];
     if (!Array.isArray(plugin.storage.ai.deepModels))
         plugin.storage.ai.deepModels = [];
+    // Normalize legacy model-pool entries that predate the `enabled` flag so they
+    // aren't silently skipped as disabled by resolveTierSpecs.
+    const normalizePool = (pool) => pool
+        .filter((m) => m && typeof m === "object" && m.provider && m.modelId)
+        .map((m) => ({ enabled: true, apiKey: "", baseUrl: "", ...m }));
+    plugin.storage.ai.fastModels = normalizePool(plugin.storage.ai.fastModels);
+    plugin.storage.ai.deepModels = normalizePool(plugin.storage.ai.deepModels);
     plugin.storage.rpc = {
         enabled: false,
         type: 0,
@@ -3206,7 +3215,7 @@ async function handleWelcomer(event) {
     await sendChannelMessage(setup.channelId, text).catch(() => { });
 }
 function unitToMs(interval, unit) {
-    const base = Math.max(5, interval || 60);
+    const base = Math.max(1, interval || 60);
     switch (unit) {
         case "second":
             return Math.max(5000, base * 1000);
@@ -3786,110 +3795,179 @@ async function handleChatPrefixCommand(message) {
         return true;
     }
     return false;
-}const { ScrollView, View, Text, TouchableOpacity, TextInput, Image, Animated } = common.ReactNative;
+}const { ScrollView, View, Text, TouchableOpacity, TextInput, Image, Animated, Easing } = common.ReactNative;
 const TABS = [
-    { key: "general", label: "General" },
-    { key: "rpc", label: "RPC Studio" },
-    { key: "ai", label: "AI Studio" },
-    { key: "tools", label: "Quests & Clone" },
-    { key: "auto", label: "Automation" },
+    { key: "general", label: "General", icon: "⚙️" },
+    { key: "rpc", label: "RPC Studio", icon: "🎮" },
+    { key: "ai", label: "AI Studio", icon: "🧠" },
+    { key: "tools", label: "Quests & Clone", icon: "🏆" },
+    { key: "auto", label: "Automation", icon: "⚡" },
 ];
 const COLORS = {
-    cardBg: "#1E1F26",
-    cardBorder: "rgba(255,255,255,0.08)",
-    inputBg: "#14151A",
-    inputBorder: "rgba(255,255,255,0.12)",
+    cardBg: "rgba(30, 31, 38, 0.75)",
+    cardBgSolid: "#1E1F26",
+    cardBorder: "rgba(255, 255, 255, 0.08)",
+    cardBorderGlow: "rgba(88, 101, 242, 0.25)",
+    inputBg: "rgba(20, 21, 26, 0.85)",
+    inputBorder: "rgba(255, 255, 255, 0.12)",
     accent: "#5865F2",
-    accentSoft: "rgba(88,101,242,0.18)",
+    accentSoft: "rgba(88, 101, 242, 0.18)",
+    accentGlow: "rgba(88, 101, 242, 0.4)",
     green: "#23A55A",
+    greenGlow: "rgba(35, 165, 90, 0.35)",
     danger: "#DA373C",
+    dangerGlow: "rgba(218, 55, 60, 0.35)",
     amber: "#F0B232",
+    amberGlow: "rgba(240, 178, 50, 0.35)",
+    cyan: "#06B6D4",
+    cyanGlow: "rgba(6, 182, 212, 0.35)",
+    purple: "#A855F7",
+    purpleGlow: "rgba(168, 85, 247, 0.35)",
+    pink: "#EC4899",
+    pinkGlow: "rgba(236, 72, 153, 0.35)",
     text: "#F2F3F5",
     muted: "#949BA4",
+    overlay: "rgba(0, 0, 0, 0.3)",
 };
-function SectionCard({ title, accent = COLORS.accent, subtitle, children, }) {
-    return (common.React.createElement(View, { style: {
-            backgroundColor: COLORS.cardBg,
-            borderRadius: 14,
-            borderWidth: 1,
-            borderColor: COLORS.cardBorder,
+function GlassCard({ title, accent = COLORS.accent, accentGlow = COLORS.accentGlow, subtitle, children, }) {
+    const scaleAnim = common.React.useRef(new Animated.Value(0)).current;
+    common.React.useEffect(() => {
+        Animated.spring(scaleAnim, {
+            toValue: 1,
+            tension: 50,
+            friction: 7,
+            useNativeDriver: true,
+        }).start();
+    }, []);
+    return (common.React.createElement(Animated.View, { style: {
+            transform: [{ scale: scaleAnim }],
             marginHorizontal: 12,
-            marginBottom: 12,
-            padding: 14,
+            marginBottom: 14,
         } },
-        common.React.createElement(View, { style: { flexDirection: "row", alignItems: "center", marginBottom: subtitle ? 4 : 10 } },
-            common.React.createElement(View, { style: {
-                    width: 4,
-                    height: 16,
-                    borderRadius: 2,
-                    backgroundColor: accent,
-                    marginRight: 8,
-                } }),
-            common.React.createElement(Text, { style: { color: COLORS.text, fontWeight: "700", fontSize: 15 } }, title)),
-        subtitle ? (common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, marginBottom: 10 } }, subtitle)) : null,
-        children));
+        common.React.createElement(View, { style: {
+                backgroundColor: COLORS.cardBg,
+                borderRadius: 16,
+                borderWidth: 1,
+                borderColor: COLORS.cardBorder,
+                padding: 16,
+                shadowColor: accentGlow,
+                shadowOffset: { width: 0, height: 4 },
+                shadowOpacity: 0.3,
+                shadowRadius: 12,
+                elevation: 8,
+            } },
+            common.React.createElement(View, { style: { flexDirection: "row", alignItems: "center", marginBottom: subtitle ? 6 : 12 } },
+                common.React.createElement(View, { style: {
+                        width: 4,
+                        height: 20,
+                        borderRadius: 2,
+                        backgroundColor: accent,
+                        marginRight: 10,
+                        shadowColor: accent,
+                        shadowOffset: { width: 0, height: 0 },
+                        shadowOpacity: 0.8,
+                        shadowRadius: 6,
+                    } }),
+                common.React.createElement(Text, { style: { color: COLORS.text, fontWeight: "800", fontSize: 16, letterSpacing: 0.3 } }, title)),
+            subtitle ? (common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, marginBottom: 12, lineHeight: 16 } }, subtitle)) : null,
+            children)));
 }
 function ToggleRow({ label, subLabel, value, onValueChange, accent = COLORS.accent, }) {
     const [checked, setChecked] = common.React.useState(Boolean(value));
     const anim = common.React.useRef(new Animated.Value(value ? 1 : 0)).current;
+    const pulseAnim = common.React.useRef(new Animated.Value(1)).current;
     common.React.useEffect(() => {
         const next = Boolean(value);
         setChecked(next);
-        Animated.timing(anim, {
+        Animated.spring(anim, {
             toValue: next ? 1 : 0,
-            duration: 160,
+            tension: 100,
+            friction: 8,
             useNativeDriver: false,
         }).start();
     }, [value]);
     const handlePress = () => {
         const next = !checked;
         setChecked(next);
-        Animated.timing(anim, {
-            toValue: next ? 1 : 0,
-            duration: 160,
-            useNativeDriver: false,
-        }).start();
+        Animated.parallel([
+            Animated.spring(anim, {
+                toValue: next ? 1 : 0,
+                tension: 100,
+                friction: 8,
+                useNativeDriver: false,
+            }),
+            Animated.sequence([
+                Animated.timing(pulseAnim, {
+                    toValue: 1.08,
+                    duration: 100,
+                    easing: Easing.out(Easing.ease),
+                    useNativeDriver: true,
+                }),
+                Animated.timing(pulseAnim, {
+                    toValue: 1,
+                    duration: 150,
+                    easing: Easing.inOut(Easing.ease),
+                    useNativeDriver: true,
+                }),
+            ]),
+        ]).start();
         onValueChange(next);
     };
     const translateX = anim.interpolate({
         inputRange: [0, 1],
-        outputRange: [2, 22],
+        outputRange: [2, 24],
     });
     const trackBg = anim.interpolate({
         inputRange: [0, 1],
-        outputRange: ["#4E5058", accent],
+        outputRange: ["rgba(78, 80, 88, 0.6)", accent],
     });
-    return (common.React.createElement(TouchableOpacity, { activeOpacity: 0.75, onPress: handlePress, style: {
+    const glowOpacity = anim.interpolate({
+        inputRange: [0, 1],
+        outputRange: [0, 0.5],
+    });
+    return (common.React.createElement(TouchableOpacity, { activeOpacity: 0.7, onPress: handlePress, style: {
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
-            paddingVertical: 10,
+            paddingVertical: 12,
             borderBottomWidth: 1,
-            borderBottomColor: "rgba(255,255,255,0.05)",
+            borderBottomColor: "rgba(255, 255, 255, 0.04)",
         } },
         common.React.createElement(View, { style: { flex: 1, paddingRight: 12 } },
-            common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 14, fontWeight: "600" } }, label),
-            subLabel ? (common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, marginTop: 2 } }, subLabel)) : null),
-        common.React.createElement(Animated.View, { style: {
-                width: 46,
-                height: 26,
-                borderRadius: 13,
-                backgroundColor: trackBg,
-                justifyContent: "center",
-            } },
+            common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 14, fontWeight: "600", letterSpacing: 0.2 } }, label),
+            subLabel ? (common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 11, marginTop: 3, lineHeight: 15 } }, subLabel)) : null),
+        common.React.createElement(Animated.View, { style: { transform: [{ scale: pulseAnim }] } },
             common.React.createElement(Animated.View, { style: {
-                    width: 22,
-                    height: 22,
-                    borderRadius: 11,
-                    backgroundColor: "#FFFFFF",
-                    transform: [{ translateX }],
-                } }))));
+                    width: 50,
+                    height: 28,
+                    borderRadius: 14,
+                    backgroundColor: trackBg,
+                    justifyContent: "center",
+                    shadowColor: accent,
+                    shadowOffset: { width: 0, height: 0 },
+                    shadowOpacity: glowOpacity,
+                    shadowRadius: 8,
+                } },
+                common.React.createElement(Animated.View, { style: {
+                        width: 24,
+                        height: 24,
+                        borderRadius: 12,
+                        backgroundColor: "#FFFFFF",
+                        transform: [{ translateX }],
+                        shadowColor: "#000",
+                        shadowOffset: { width: 0, height: 2 },
+                        shadowOpacity: 0.2,
+                        shadowRadius: 3,
+                        elevation: 3,
+                    } })))));
 }
 function FieldInput({ label, value, placeholder, onChange, keyboardType = "default", multiline = false, }) {
     const initial = value ?? "";
     const [local, setLocal] = common.React.useState(initial);
+    const [focused, setFocused] = common.React.useState(false);
     const lastPropRef = common.React.useRef(initial);
     const lastWrittenRef = common.React.useRef(initial);
+    const focusAnim = common.React.useRef(new Animated.Value(0)).current;
     common.React.useEffect(() => {
         const propVal = value ?? "";
         if (propVal !== lastPropRef.current) {
@@ -3900,74 +3978,159 @@ function FieldInput({ label, value, placeholder, onChange, keyboardType = "defau
             }
         }
     }, [value]);
-    return (common.React.createElement(View, { style: { marginBottom: 10 } },
-        common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "600", marginBottom: 5 } }, label),
-        common.React.createElement(TextInput, { value: local, editable: true, placeholder: placeholder || "", placeholderTextColor: "#5C606B", keyboardType: keyboardType, multiline: multiline, autoCapitalize: "none", autoCorrect: false, onChangeText: (next) => {
-                lastWrittenRef.current = next;
-                setLocal(next);
-                onChange(next);
-            }, style: {
-                backgroundColor: COLORS.inputBg,
-                color: COLORS.text,
+    common.React.useEffect(() => {
+        Animated.timing(focusAnim, {
+            toValue: focused ? 1 : 0,
+            duration: 200,
+            easing: Easing.out(Easing.ease),
+            useNativeDriver: false,
+        }).start();
+    }, [focused]);
+    const borderColor = focusAnim.interpolate({
+        inputRange: [0, 1],
+        outputRange: [COLORS.inputBorder, COLORS.accent],
+    });
+    return (common.React.createElement(View, { style: { marginBottom: 12 } },
+        common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "700", marginBottom: 6, letterSpacing: 0.3 } }, label),
+        common.React.createElement(Animated.View, { style: {
                 borderRadius: 10,
                 borderWidth: 1,
-                borderColor: COLORS.inputBorder,
-                paddingHorizontal: 12,
-                paddingVertical: multiline ? 10 : 8,
-                fontSize: 14,
-                minHeight: multiline ? 68 : 40,
-            } })));
+                borderColor,
+                backgroundColor: COLORS.inputBg,
+            } },
+            common.React.createElement(TextInput, { value: local, editable: true, placeholder: placeholder || "", placeholderTextColor: "#5C606B", keyboardType: keyboardType, multiline: multiline, autoCapitalize: "none", autoCorrect: false, onFocus: () => setFocused(true), onBlur: () => setFocused(false), onChangeText: (next) => {
+                    lastWrittenRef.current = next;
+                    setLocal(next);
+                    onChange(next);
+                }, style: {
+                    color: COLORS.text,
+                    paddingHorizontal: 14,
+                    paddingVertical: multiline ? 12 : 10,
+                    fontSize: 14,
+                    minHeight: multiline ? 72 : 42,
+                } }))));
 }
 function ChipRow({ label, options, selected, onSelect, }) {
-    return (common.React.createElement(View, { style: { marginBottom: 10 } },
-        label ? (common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "600", marginBottom: 6 } }, label)) : null,
-        common.React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 6 } }, options.map((opt) => {
+    return (common.React.createElement(View, { style: { marginBottom: 12 } },
+        label ? (common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "700", marginBottom: 7, letterSpacing: 0.3 } }, label)) : null,
+        common.React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 7 } }, options.map((opt) => {
             const active = selected === opt.value;
-            return (common.React.createElement(TouchableOpacity, { key: String(opt.value), onPress: () => onSelect(opt.value), style: {
-                    paddingHorizontal: 12,
-                    paddingVertical: 6,
-                    borderRadius: 16,
+            return (common.React.createElement(TouchableOpacity, { key: String(opt.value), activeOpacity: 0.75, onPress: () => onSelect(opt.value), style: {
+                    paddingHorizontal: 14,
+                    paddingVertical: 7,
+                    borderRadius: 18,
                     backgroundColor: active ? COLORS.accent : COLORS.inputBg,
                     borderWidth: 1,
                     borderColor: active ? COLORS.accent : COLORS.inputBorder,
+                    shadowColor: active ? COLORS.accent : "transparent",
+                    shadowOffset: { width: 0, height: 0 },
+                    shadowOpacity: active ? 0.5 : 0,
+                    shadowRadius: 6,
                 } },
                 common.React.createElement(Text, { style: { color: active ? "#FFFFFF" : COLORS.muted, fontSize: 12, fontWeight: "700" } }, opt.label)));
         }))));
 }
-function ActionButton({ title, onPress, color = COLORS.accent, }) {
-    return (common.React.createElement(TouchableOpacity, { activeOpacity: 0.8, onPress: onPress, style: {
-            backgroundColor: color,
-            paddingVertical: 11,
-            paddingHorizontal: 14,
-            borderRadius: 10,
-            alignItems: "center",
-            marginTop: 6,
-        } },
-        common.React.createElement(Text, { style: { color: "#FFFFFF", fontWeight: "700", fontSize: 14 } }, title)));
+function ActionButton({ title, onPress, color = COLORS.accent, glow = COLORS.accentGlow, }) {
+    const scaleAnim = common.React.useRef(new Animated.Value(1)).current;
+    const handlePressIn = () => {
+        Animated.spring(scaleAnim, {
+            toValue: 0.96,
+            tension: 300,
+            friction: 10,
+            useNativeDriver: true,
+        }).start();
+    };
+    const handlePressOut = () => {
+        Animated.spring(scaleAnim, {
+            toValue: 1,
+            tension: 300,
+            friction: 10,
+            useNativeDriver: true,
+        }).start();
+    };
+    return (common.React.createElement(TouchableOpacity, { activeOpacity: 1, onPress: onPress, onPressIn: handlePressIn, onPressOut: handlePressOut },
+        common.React.createElement(Animated.View, { style: {
+                transform: [{ scale: scaleAnim }],
+                backgroundColor: color,
+                paddingVertical: 12,
+                paddingHorizontal: 16,
+                borderRadius: 11,
+                alignItems: "center",
+                marginTop: 8,
+                shadowColor: glow,
+                shadowOffset: { width: 0, height: 4 },
+                shadowOpacity: 0.5,
+                shadowRadius: 10,
+                elevation: 6,
+            } },
+            common.React.createElement(Text, { style: { color: "#FFFFFF", fontWeight: "800", fontSize: 14, letterSpacing: 0.5 } }, title))));
 }
 function ListItemRow({ title, subtitle, onPress, }) {
-    return (common.React.createElement(TouchableOpacity, { onPress: onPress, style: {
-            backgroundColor: COLORS.inputBg,
-            borderRadius: 10,
-            borderWidth: 1,
-            borderColor: COLORS.cardBorder,
-            paddingHorizontal: 12,
-            paddingVertical: 9,
-            marginTop: 6,
-        } },
-        common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "600" } }, title),
-        subtitle ? common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 11, marginTop: 2 } }, subtitle) : null));
+    const scaleAnim = common.React.useRef(new Animated.Value(1)).current;
+    const handlePressIn = () => {
+        Animated.timing(scaleAnim, {
+            toValue: 0.98,
+            duration: 100,
+            useNativeDriver: true,
+        }).start();
+    };
+    const handlePressOut = () => {
+        Animated.timing(scaleAnim, {
+            toValue: 1,
+            duration: 100,
+            useNativeDriver: true,
+        }).start();
+    };
+    return (common.React.createElement(TouchableOpacity, { activeOpacity: 1, onPress: onPress, onPressIn: handlePressIn, onPressOut: handlePressOut },
+        common.React.createElement(Animated.View, { style: {
+                transform: [{ scale: scaleAnim }],
+                backgroundColor: COLORS.inputBg,
+                borderRadius: 11,
+                borderWidth: 1,
+                borderColor: COLORS.cardBorder,
+                paddingHorizontal: 14,
+                paddingVertical: 10,
+                marginTop: 7,
+            } },
+            common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "600" } }, title),
+            subtitle ? common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 11, marginTop: 3 } }, subtitle) : null)));
 }
 function StatusPill({ label, active }) {
-    return (common.React.createElement(View, { style: {
-            paddingHorizontal: 9,
-            paddingVertical: 4,
-            borderRadius: 12,
-            backgroundColor: active ? "rgba(35,165,90,0.22)" : "rgba(255,255,255,0.08)",
+    const pulseAnim = common.React.useRef(new Animated.Value(1)).current;
+    common.React.useEffect(() => {
+        if (active) {
+            const pulse = Animated.loop(Animated.sequence([
+                Animated.timing(pulseAnim, {
+                    toValue: 1.05,
+                    duration: 1000,
+                    easing: Easing.inOut(Easing.ease),
+                    useNativeDriver: true,
+                }),
+                Animated.timing(pulseAnim, {
+                    toValue: 1,
+                    duration: 1000,
+                    easing: Easing.inOut(Easing.ease),
+                    useNativeDriver: true,
+                }),
+            ]));
+            pulse.start();
+            return () => pulse.stop();
+        }
+    }, [active]);
+    return (common.React.createElement(Animated.View, { style: {
+            transform: [{ scale: active ? pulseAnim : 1 }],
+            paddingHorizontal: 10,
+            paddingVertical: 5,
+            borderRadius: 14,
+            backgroundColor: active ? "rgba(35, 165, 90, 0.22)" : "rgba(255, 255, 255, 0.06)",
             borderWidth: 1,
-            borderColor: active ? COLORS.green : "rgba(255,255,255,0.1)",
+            borderColor: active ? COLORS.green : "rgba(255, 255, 255, 0.08)",
+            shadowColor: active ? COLORS.greenGlow : "transparent",
+            shadowOffset: { width: 0, height: 0 },
+            shadowOpacity: active ? 0.6 : 0,
+            shadowRadius: 8,
         } },
-        common.React.createElement(Text, { style: { color: active ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "700" } }, label)));
+        common.React.createElement(Text, { style: { color: active ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "800", letterSpacing: 0.5 } }, label)));
 }
 function parseCsvList(raw) {
     return raw
@@ -4002,53 +4165,53 @@ function ModelDiscoveryPanel({ tier, provider, baseUrl, apiKey, activeModel, onS
     const tierLabel = tier === "fast" ? "Fast" : "Deep";
     return (common.React.createElement(View, { style: {
             backgroundColor: COLORS.inputBg,
-            borderRadius: 12,
+            borderRadius: 13,
             borderWidth: 1,
             borderColor: COLORS.cardBorder,
-            padding: 12,
-            marginTop: 8,
-            marginBottom: 8,
+            padding: 13,
+            marginTop: 10,
+            marginBottom: 10,
         } },
-        common.React.createElement(View, { style: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 6 } },
-            common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "700" } },
+        common.React.createElement(View, { style: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 } },
+            common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "800", letterSpacing: 0.3 } },
                 "Model Discovery (",
                 tierLabel,
                 ")"),
-            models.length > 0 && (common.React.createElement(View, { style: { flexDirection: "row", alignItems: "center", gap: 8 } },
-                common.React.createElement(Text, { style: { color: "#57F287", fontSize: 11, fontWeight: "700" } },
+            models.length > 0 && (common.React.createElement(View, { style: { flexDirection: "row", alignItems: "center", gap: 9 } },
+                common.React.createElement(Text, { style: { color: "#57F287", fontSize: 11, fontWeight: "800" } },
                     models.length,
                     " ready"),
                 common.React.createElement(TouchableOpacity, { onPress: runFetch, style: {
-                        paddingHorizontal: 10,
-                        paddingVertical: 4,
+                        paddingHorizontal: 11,
+                        paddingVertical: 5,
                         borderRadius: 10,
-                        backgroundColor: "rgba(14,165,233,0.22)",
+                        backgroundColor: "rgba(14, 165, 233, 0.22)",
                         borderWidth: 1,
                         borderColor: "#0EA5E9",
                     } },
-                    common.React.createElement(Text, { style: { color: "#38BDF8", fontSize: 11, fontWeight: "700" } }, loading ? "Refreshing..." : "Refresh"))))),
-        models.length === 0 ? (common.React.createElement(ActionButton, { title: loading ? "Fetching Available Models..." : "Fetch Available Models", color: "#0EA5E9", onPress: runFetch })) : (common.React.createElement(common.React.Fragment, null,
-            common.React.createElement(ActionButton, { title: `Add All ${models.length} Available Models to ${tierLabel} Pool`, color: "#23A55A", onPress: () => {
+                    common.React.createElement(Text, { style: { color: "#38BDF8", fontSize: 11, fontWeight: "800" } }, loading ? "Refreshing..." : "Refresh"))))),
+        models.length === 0 ? (common.React.createElement(ActionButton, { title: loading ? "Fetching Available Models..." : "Fetch Available Models", color: "#0EA5E9", glow: "rgba(14, 165, 233, 0.4)", onPress: runFetch })) : (common.React.createElement(common.React.Fragment, null,
+            common.React.createElement(ActionButton, { title: `Add All ${models.length} Available Models to ${tierLabel} Pool`, color: "#23A55A", glow: COLORS.greenGlow, onPress: () => {
                     const added = onAddAllToPool(models);
                     toasts.showToast(added > 0
                         ? `Added ${added} model(s) to ${tierLabel} pool`
                         : `All ${models.length} models already in ${tierLabel} pool`);
                 } }),
-            common.React.createElement(TouchableOpacity, { onPress: () => setShowList(!showList), style: { alignItems: "center", paddingTop: 8, paddingBottom: 2 } },
-                common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "600" } }, showList ? "Hide Model List ▲" : `Pick Individual Model (${models.length}) ▼`)))),
-        errMsg ? (common.React.createElement(Text, { style: { color: "#F87171", fontSize: 11, marginTop: 6 } }, errMsg)) : null,
-        models.length > 0 && showList && (common.React.createElement(View, { style: { marginTop: 8 } },
+            common.React.createElement(TouchableOpacity, { onPress: () => setShowList(!showList), style: { alignItems: "center", paddingTop: 10, paddingBottom: 2 } },
+                common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "700" } }, showList ? "Hide Model List ▲" : `Pick Individual Model (${models.length}) ▼`)))),
+        errMsg ? (common.React.createElement(Text, { style: { color: "#F87171", fontSize: 11, marginTop: 7 } }, errMsg)) : null,
+        models.length > 0 && showList && (common.React.createElement(View, { style: { marginTop: 10 } },
             common.React.createElement(FieldInput, { label: "Filter Models", value: filter, placeholder: "Search e.g. flash, gpt, claude...", onChange: setFilter }),
-            common.React.createElement(View, { style: { gap: 6 } }, filtered.slice(0, 25).map((m) => {
+            common.React.createElement(View, { style: { gap: 7 } }, filtered.slice(0, 25).map((m) => {
                 const isActive = activeModel === m;
                 return (common.React.createElement(TouchableOpacity, { key: m, onPress: () => {
                         onSelectActive(m);
                         toasts.showToast(`Selected ${m}`);
                     }, style: {
-                        paddingHorizontal: 10,
-                        paddingVertical: 8,
-                        borderRadius: 8,
-                        backgroundColor: isActive ? COLORS.accentSoft : COLORS.cardBg,
+                        paddingHorizontal: 11,
+                        paddingVertical: 9,
+                        borderRadius: 9,
+                        backgroundColor: isActive ? COLORS.accentSoft : COLORS.cardBgSolid,
                         borderWidth: 1,
                         borderColor: isActive ? COLORS.accent : COLORS.cardBorder,
                     } },
@@ -4060,11 +4223,11 @@ function ConnectedModelsPanel({ tier, models, onAddCurrent, onClearAll, onToggle
     const tierLabel = tier === "fast" ? "Fast" : "Deep";
     const activeCount = models.filter((m) => m.enabled).length;
     const visibleModels = expanded ? models : models.slice(0, 4);
-    return (common.React.createElement(View, { style: { marginTop: 6 } },
-        common.React.createElement(ActionButton, { title: `+ Add Current Model to ${tierLabel} Pool`, color: "#5865F2", onPress: onAddCurrent }),
-        models.length > 0 && (common.React.createElement(View, { style: { marginTop: 10, gap: 8 } },
+    return (common.React.createElement(View, { style: { marginTop: 8 } },
+        common.React.createElement(ActionButton, { title: `+ Add Current Model to ${tierLabel} Pool`, color: "#5865F2", glow: COLORS.accentGlow, onPress: onAddCurrent }),
+        models.length > 0 && (common.React.createElement(View, { style: { marginTop: 12, gap: 9 } },
             common.React.createElement(View, { style: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" } },
-                common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "700" } },
+                common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "800", letterSpacing: 0.3 } },
                     tierLabel,
                     " Pool: ",
                     activeCount,
@@ -4072,51 +4235,51 @@ function ConnectedModelsPanel({ tier, models, onAddCurrent, onClearAll, onToggle
                     models.length,
                     " active"),
                 common.React.createElement(TouchableOpacity, { onPress: onClearAll, style: {
-                        paddingHorizontal: 10,
-                        paddingVertical: 4,
-                        borderRadius: 8,
-                        backgroundColor: "rgba(218,55,60,0.22)",
+                        paddingHorizontal: 11,
+                        paddingVertical: 5,
+                        borderRadius: 9,
+                        backgroundColor: "rgba(218, 55, 60, 0.22)",
                     } },
-                    common.React.createElement(Text, { style: { color: "#F87171", fontSize: 11, fontWeight: "700" } }, "Clear Pool"))),
+                    common.React.createElement(Text, { style: { color: "#F87171", fontSize: 11, fontWeight: "800" } }, "Clear Pool"))),
             visibleModels.map((item) => (common.React.createElement(View, { key: item.id, style: {
                     backgroundColor: COLORS.inputBg,
-                    borderRadius: 10,
+                    borderRadius: 11,
                     borderWidth: 1,
-                    borderColor: item.enabled ? "rgba(35,165,90,0.45)" : COLORS.cardBorder,
-                    padding: 10,
+                    borderColor: item.enabled ? "rgba(35, 165, 90, 0.45)" : COLORS.cardBorder,
+                    padding: 11,
                 } },
-                common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "700" } },
+                common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "800" } },
                     item.provider,
                     ":",
                     item.modelId),
-                common.React.createElement(Text, { numberOfLines: 1, style: { color: COLORS.muted, fontSize: 11, marginTop: 2 } },
+                common.React.createElement(Text, { numberOfLines: 1, style: { color: COLORS.muted, fontSize: 11, marginTop: 3 } },
                     item.baseUrl || "Default Base URL",
                     " \u2022 ",
                     item.apiKey ? "Custom Key" : "Inherited/No Key"),
-                common.React.createElement(View, { style: { flexDirection: "row", gap: 6, marginTop: 8 } },
+                common.React.createElement(View, { style: { flexDirection: "row", gap: 7, marginTop: 10 } },
                     common.React.createElement(TouchableOpacity, { onPress: () => onToggle(item.id), style: {
-                            paddingHorizontal: 10,
-                            paddingVertical: 5,
-                            borderRadius: 8,
-                            backgroundColor: item.enabled ? "rgba(35,165,90,0.22)" : "rgba(255,255,255,0.08)",
+                            paddingHorizontal: 11,
+                            paddingVertical: 6,
+                            borderRadius: 9,
+                            backgroundColor: item.enabled ? "rgba(35, 165, 90, 0.22)" : "rgba(255, 255, 255, 0.06)",
                         } },
-                        common.React.createElement(Text, { style: { color: item.enabled ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "700" } }, item.enabled ? "ON" : "OFF")),
+                        common.React.createElement(Text, { style: { color: item.enabled ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "800" } }, item.enabled ? "ON" : "OFF")),
                     common.React.createElement(TouchableOpacity, { onPress: () => onTest(item), style: {
-                            paddingHorizontal: 10,
-                            paddingVertical: 5,
-                            borderRadius: 8,
+                            paddingHorizontal: 11,
+                            paddingVertical: 6,
+                            borderRadius: 9,
                             backgroundColor: COLORS.accentSoft,
                         } },
-                        common.React.createElement(Text, { style: { color: "#FFFFFF", fontSize: 11, fontWeight: "700" } }, "Test")),
+                        common.React.createElement(Text, { style: { color: "#FFFFFF", fontSize: 11, fontWeight: "800" } }, "Test")),
                     common.React.createElement(TouchableOpacity, { onPress: () => onRemove(item.id), style: {
-                            paddingHorizontal: 10,
-                            paddingVertical: 5,
-                            borderRadius: 8,
-                            backgroundColor: "rgba(218,55,60,0.22)",
+                            paddingHorizontal: 11,
+                            paddingVertical: 6,
+                            borderRadius: 9,
+                            backgroundColor: "rgba(218, 55, 60, 0.22)",
                         } },
-                        common.React.createElement(Text, { style: { color: "#F87171", fontSize: 11, fontWeight: "700" } }, "Remove")))))),
-            models.length > 4 && (common.React.createElement(TouchableOpacity, { onPress: () => setExpanded(!expanded), style: { alignItems: "center", paddingVertical: 4 } },
-                common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "600" } }, expanded ? "Show Fewer ▲" : `Show All ${models.length} Connected Models ▼`)))))));
+                        common.React.createElement(Text, { style: { color: "#F87171", fontSize: 11, fontWeight: "800" } }, "Remove")))))),
+            models.length > 4 && (common.React.createElement(TouchableOpacity, { onPress: () => setExpanded(!expanded), style: { alignItems: "center", paddingVertical: 5 } },
+                common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "700" } }, expanded ? "Show Fewer ▲" : `Show All ${models.length} Connected Models ▼`)))))));
 }
 function ServerTargetAndImagePanel({ onAddChannelAlways, onAddChannelMention, onAddServerMention, }) {
     const [guilds, setGuilds] = common.React.useState([]);
@@ -4151,7 +4314,7 @@ function ServerTargetAndImagePanel({ onAddChannelAlways, onAddChannelMention, on
     const filteredGuilds = guilds.filter((g) => !filter.trim() || g.name.toLowerCase().includes(filter.trim().toLowerCase()));
     const pickGuild = (g) => {
         setSelectedGuildId(g.id);
-        const defaultCh = g.channels[0]; // general is sorted first
+        const defaultCh = g.channels[0];
         const nextId = defaultCh?.id || "";
         setSelectedChannelId(nextId);
         if (nextId)
@@ -4203,17 +4366,17 @@ function ServerTargetAndImagePanel({ onAddChannelAlways, onAddChannelMention, on
         });
     };
     return (common.React.createElement(View, { style: {
-            backgroundColor: "rgba(88,101,242,0.08)",
+            backgroundColor: "rgba(88, 101, 242, 0.08)",
             borderWidth: 1,
-            borderColor: "rgba(88,101,242,0.28)",
-            borderRadius: 12,
-            padding: 10,
-            marginVertical: 10,
+            borderColor: "rgba(88, 101, 242, 0.28)",
+            borderRadius: 13,
+            padding: 12,
+            marginVertical: 12,
         } },
-        common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "700", marginBottom: 4 } }, "Server Detector, Direct AI Send & Image Target"),
-        common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 11, marginBottom: 8 } }, "Detect servers, auto-pick #general, add to AI auto-reply, or send AI text / Nvidia SD3 images directly."),
-        common.React.createElement(ActionButton, { title: scanned ? `Refresh Detected Servers (${guilds.length})` : "Detect Servers & Channels", color: "#6366F1", onPress: detect }),
-        guilds.length > 0 && (common.React.createElement(View, { style: { marginTop: 8 } },
+        common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "800", marginBottom: 5, letterSpacing: 0.3 } }, "Server Detector, Direct AI Send & Image Target"),
+        common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 11, marginBottom: 10, lineHeight: 15 } }, "Detect servers, auto-pick #general, add to AI auto-reply, or send AI text / Nvidia SD3 images directly."),
+        common.React.createElement(ActionButton, { title: scanned ? `Refresh Detected Servers (${guilds.length})` : "Detect Servers & Channels", color: "#6366F1", glow: "rgba(99, 102, 241, 0.4)", onPress: detect }),
+        guilds.length > 0 && (common.React.createElement(View, { style: { marginTop: 10 } },
             guilds.length > 6 && (common.React.createElement(FieldInput, { label: "Filter Servers", value: filter, placeholder: "Type server name...", onChange: setFilter })),
             common.React.createElement(ChipRow, { label: `Select Server (${filteredGuilds.length})`, options: filteredGuilds.slice(0, 20).map((g) => ({ value: g.id, label: g.name })), selected: selectedGuild?.id, onSelect: (gid) => {
                     const found = guilds.find((g) => g.id === gid);
@@ -4224,63 +4387,63 @@ function ServerTargetAndImagePanel({ onAddChannelAlways, onAddChannelMention, on
                     value: c.id,
                     label: `#${c.name}`,
                 })), selected: selectedChannel?.id, onSelect: pickChannel })),
-            selectedGuild && (common.React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 10 } },
+            selectedGuild && (common.React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 7, marginBottom: 12 } },
                 selectedChannel && (common.React.createElement(common.React.Fragment, null,
                     common.React.createElement(TouchableOpacity, { onPress: () => onAddChannelAlways(selectedChannel.id, `#${selectedChannel.name}`), style: {
-                            paddingHorizontal: 10,
-                            paddingVertical: 7,
-                            borderRadius: 8,
-                            backgroundColor: "rgba(35,165,90,0.25)",
+                            paddingHorizontal: 11,
+                            paddingVertical: 8,
+                            borderRadius: 9,
+                            backgroundColor: "rgba(35, 165, 90, 0.25)",
                             borderWidth: 1,
                             borderColor: COLORS.green,
                         } },
-                        common.React.createElement(Text, { style: { color: "#86EFAC", fontSize: 11, fontWeight: "700" } }, `+ Add #${selectedChannel.name} (Always Reply)`)),
+                        common.React.createElement(Text, { style: { color: "#86EFAC", fontSize: 11, fontWeight: "800" } }, `+ Add #${selectedChannel.name} (Always Reply)`)),
                     common.React.createElement(TouchableOpacity, { onPress: () => onAddChannelMention(selectedChannel.id, `#${selectedChannel.name}`), style: {
-                            paddingHorizontal: 10,
-                            paddingVertical: 7,
-                            borderRadius: 8,
-                            backgroundColor: "rgba(88,101,242,0.24)",
+                            paddingHorizontal: 11,
+                            paddingVertical: 8,
+                            borderRadius: 9,
+                            backgroundColor: "rgba(88, 101, 242, 0.24)",
                             borderWidth: 1,
                             borderColor: COLORS.accent,
                         } },
-                        common.React.createElement(Text, { style: { color: "#C7D2FE", fontSize: 11, fontWeight: "700" } }, `+ Add #${selectedChannel.name} (Mention)`)))),
+                        common.React.createElement(Text, { style: { color: "#C7D2FE", fontSize: 11, fontWeight: "800" } }, `+ Add #${selectedChannel.name} (Mention)`)))),
                 common.React.createElement(TouchableOpacity, { onPress: () => onAddServerMention(selectedGuild.id, selectedGuild.name), style: {
-                        paddingHorizontal: 10,
-                        paddingVertical: 7,
-                        borderRadius: 8,
-                        backgroundColor: "rgba(168,85,247,0.24)",
+                        paddingHorizontal: 11,
+                        paddingVertical: 8,
+                        borderRadius: 9,
+                        backgroundColor: "rgba(168, 85, 247, 0.24)",
                         borderWidth: 1,
                         borderColor: "#A855F7",
                     } },
-                    common.React.createElement(Text, { style: { color: "#E9D5FF", fontSize: 11, fontWeight: "700" } }, `+ Add Server "${selectedGuild.name}" (Mention)`)))))),
-        common.React.createElement(View, { style: { marginTop: 6 } },
+                    common.React.createElement(Text, { style: { color: "#E9D5FF", fontSize: 11, fontWeight: "800" } }, `+ Add Server "${selectedGuild.name}" (Mention)`)))))),
+        common.React.createElement(View, { style: { marginTop: 8 } },
             common.React.createElement(FieldInput, { label: "Target Channel / DM ID (AI Send & Image Gen)", value: targetChannelId, placeholder: "Pick a server channel above or paste Channel ID...", onChange: setTargetChannelId }),
-            activeTargetId ? (common.React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 } },
+            activeTargetId ? (common.React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 7, marginBottom: 10 } },
                 common.React.createElement(TouchableOpacity, { onPress: () => onAddChannelAlways(activeTargetId, activeTargetId), style: {
-                        paddingHorizontal: 10,
-                        paddingVertical: 6,
-                        borderRadius: 8,
-                        backgroundColor: "rgba(35,165,90,0.2)",
+                        paddingHorizontal: 11,
+                        paddingVertical: 7,
+                        borderRadius: 9,
+                        backgroundColor: "rgba(35, 165, 90, 0.2)",
                         borderWidth: 1,
-                        borderColor: "rgba(35,165,90,0.6)",
+                        borderColor: "rgba(35, 165, 90, 0.6)",
                     } },
-                    common.React.createElement(Text, { style: { color: "#86EFAC", fontSize: 11, fontWeight: "700" } }, "+ Add Target ID \u2192 Always Reply")),
+                    common.React.createElement(Text, { style: { color: "#86EFAC", fontSize: 11, fontWeight: "800" } }, "+ Add Target ID \u2192 Always Reply")),
                 common.React.createElement(TouchableOpacity, { onPress: () => onAddChannelMention(activeTargetId, activeTargetId), style: {
-                        paddingHorizontal: 10,
-                        paddingVertical: 6,
-                        borderRadius: 8,
-                        backgroundColor: "rgba(88,101,242,0.2)",
+                        paddingHorizontal: 11,
+                        paddingVertical: 7,
+                        borderRadius: 9,
+                        backgroundColor: "rgba(88, 101, 242, 0.2)",
                         borderWidth: 1,
-                        borderColor: "rgba(88,101,242,0.6)",
+                        borderColor: "rgba(88, 101, 242, 0.6)",
                     } },
-                    common.React.createElement(Text, { style: { color: "#C7D2FE", fontSize: 11, fontWeight: "700" } }, "+ Target ID \u2192 Mention Reply")))) : null,
+                    common.React.createElement(Text, { style: { color: "#C7D2FE", fontSize: 11, fontWeight: "800" } }, "+ Target ID \u2192 Mention Reply")))) : null,
             common.React.createElement(FieldInput, { label: "AI Message or Image Prompt", value: prompt, placeholder: "Ask AI to say something or describe an image to send...", multiline: true, onChange: setPrompt }),
-            common.React.createElement(View, { style: { flexDirection: "row", gap: 8 } },
+            common.React.createElement(View, { style: { flexDirection: "row", gap: 9 } },
                 common.React.createElement(View, { style: { flex: 1 } },
-                    common.React.createElement(ActionButton, { title: busy === "ai" ? "Sending AI..." : "Send AI Message", color: "#8B5CF6", onPress: handleSendAi })),
+                    common.React.createElement(ActionButton, { title: busy === "ai" ? "Sending AI..." : "Send AI Message", color: "#8B5CF6", glow: COLORS.purpleGlow, onPress: handleSendAi })),
                 common.React.createElement(View, { style: { flex: 1 } },
-                    common.React.createElement(ActionButton, { title: busy === "img" ? "Generating..." : "Generate Image", color: "#EC4899", onPress: handleSendImage }))),
-            status ? (common.React.createElement(View, { style: { marginTop: 8 } },
+                    common.React.createElement(ActionButton, { title: busy === "img" ? "Generating..." : "Generate Image", color: "#EC4899", glow: COLORS.pinkGlow, onPress: handleSendImage }))),
+            status ? (common.React.createElement(View, { style: { marginTop: 10 } },
                 common.React.createElement(components.Codeblock, null, status))) : null)));
 }
 function Settings() {
@@ -4355,39 +4518,51 @@ function Settings() {
             : s.rpc.spoofEnabled && s.rpc.spoofType !== "none"
                 ? `${s.rpc.name || "Chrolo"} • Spoofing ${s.rpc.spoofType.toUpperCase()}`
                 : `${ACTIVITY_TYPES.find((t) => t.value === s.rpc.type)?.label || "Playing"} ${s.rpc.name || "Chrolo"}`;
-    return (common.React.createElement(ScrollView, { style: { flex: 1 }, contentContainerStyle: { paddingBottom: 32 }, keyboardShouldPersistTaps: "handled" },
+    return (common.React.createElement(ScrollView, { style: { flex: 1, backgroundColor: "#0D0E12" }, contentContainerStyle: { paddingBottom: 36 }, keyboardShouldPersistTaps: "handled" },
         common.React.createElement(View, { style: {
-                margin: 12,
-                padding: 16,
-                borderRadius: 16,
-                backgroundColor: "#171A29",
+                margin: 14,
+                padding: 18,
+                borderRadius: 18,
+                backgroundColor: "rgba(23, 26, 41, 0.75)",
                 borderWidth: 1,
-                borderColor: "rgba(88,101,242,0.45)",
+                borderColor: "rgba(88, 101, 242, 0.4)",
+                shadowColor: COLORS.accentGlow,
+                shadowOffset: { width: 0, height: 6 },
+                shadowOpacity: 0.4,
+                shadowRadius: 16,
+                elevation: 10,
             } },
             common.React.createElement(View, { style: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" } },
                 common.React.createElement(View, null,
-                    common.React.createElement(Text, { style: { color: "#FFFFFF", fontSize: 20, fontWeight: "800", letterSpacing: 0.4 } }, "CHROLO"),
-                    common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, marginTop: 2 } }, "Revenge Command & Automation Suite")),
+                    common.React.createElement(Text, { style: { color: "#FFFFFF", fontSize: 22, fontWeight: "900", letterSpacing: 1 } }, "\u26A1 CHROLO"),
+                    common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, marginTop: 3, letterSpacing: 0.3 } }, "Revenge Command & Automation Suite")),
                 common.React.createElement(StatusPill, { label: s.masterEnabled ? "ACTIVE" : "PAUSED", active: s.masterEnabled })),
-            common.React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 12 } },
+            common.React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 7, marginTop: 14 } },
                 common.React.createElement(StatusPill, { label: `AFK: ${s.afk.isOn ? "ON" : "OFF"}`, active: s.afk.isOn }),
                 common.React.createElement(StatusPill, { label: `RPC: ${s.rpc.enabled ? "ON" : "OFF"}`, active: s.rpc.enabled }),
                 common.React.createElement(StatusPill, { label: `AI DM: ${s.ai.dmMode.toUpperCase()}`, active: s.ai.dmMode !== "off" }),
                 common.React.createElement(StatusPill, { label: `AI SRV: ${s.ai.serverMode.toUpperCase()}`, active: s.ai.serverMode !== "off" }))),
-        common.React.createElement(ScrollView, { horizontal: true, showsHorizontalScrollIndicator: false, contentContainerStyle: { paddingHorizontal: 12, paddingBottom: 12, gap: 8 } }, TABS.map((t) => {
+        common.React.createElement(ScrollView, { horizontal: true, showsHorizontalScrollIndicator: false, contentContainerStyle: { paddingHorizontal: 14, paddingBottom: 14, gap: 9 } }, TABS.map((t) => {
             const active = tab === t.key;
-            return (common.React.createElement(TouchableOpacity, { key: t.key, activeOpacity: 0.8, onPress: () => setTab(t.key), style: {
-                    paddingHorizontal: 15,
-                    paddingVertical: 8,
-                    borderRadius: 20,
+            return (common.React.createElement(TouchableOpacity, { key: t.key, activeOpacity: 0.7, onPress: () => setTab(t.key), style: {
+                    paddingHorizontal: 17,
+                    paddingVertical: 10,
+                    borderRadius: 22,
                     backgroundColor: active ? COLORS.accent : COLORS.cardBg,
                     borderWidth: 1,
                     borderColor: active ? COLORS.accent : COLORS.cardBorder,
+                    shadowColor: active ? COLORS.accentGlow : "transparent",
+                    shadowOffset: { width: 0, height: 0 },
+                    shadowOpacity: active ? 0.6 : 0,
+                    shadowRadius: 10,
                 } },
-                common.React.createElement(Text, { style: { color: active ? "#FFFFFF" : COLORS.muted, fontWeight: "700", fontSize: 13 } }, t.label)));
+                common.React.createElement(Text, { style: { color: active ? "#FFFFFF" : COLORS.muted, fontWeight: "800", fontSize: 13, letterSpacing: 0.5 } },
+                    t.icon,
+                    " ",
+                    t.label)));
         })),
         tab === "general" && (common.React.createElement(common.React.Fragment, null,
-            common.React.createElement(SectionCard, { title: "Core Controls" },
+            common.React.createElement(GlassCard, { title: "Core Controls" },
                 common.React.createElement(ToggleRow, { label: "Enable Chrolo", subLabel: "Master switch for chat handlers, AFK, AI, and automations.", value: s.masterEnabled, onValueChange: (v) => {
                         s.masterEnabled = v;
                         forceUpdate();
@@ -4400,14 +4575,14 @@ function Settings() {
                         s.utilities.chatPrefixCommands = v;
                         forceUpdate();
                     } }),
-                common.React.createElement(View, { style: { marginTop: 10 } },
+                common.React.createElement(View, { style: { marginTop: 12 } },
                     common.React.createElement(FieldInput, { label: "Chat Prefix", value: s.prefix, placeholder: "!", onChange: (v) => {
                             s.prefix = v || "!";
                         } }),
                     !s.allowSelfOnly && (common.React.createElement(FieldInput, { label: "Allowed User IDs (comma separated)", value: s.allowedUsers.join(", "), placeholder: "123456789012345678", onChange: (v) => {
                             s.allowedUsers = parseCsvList(v);
                         } })))),
-            common.React.createElement(SectionCard, { title: "Chat Utilities", accent: "#00A8FC" },
+            common.React.createElement(GlassCard, { title: "Chat Utilities", accent: "#00A8FC", accentGlow: "rgba(0, 168, 252, 0.4)" },
                 common.React.createElement(ToggleRow, { label: "Auto Calculator", subLabel: "Evaluates math expressions like 25*(4+2) in chat.", value: s.utilities.calculator, onValueChange: (v) => {
                         s.utilities.calculator = v;
                         forceUpdate();
@@ -4428,7 +4603,7 @@ function Settings() {
                         s.utilities.ytFix = v;
                         forceUpdate();
                     } })),
-            common.React.createElement(SectionCard, { title: "AFK Mode & Mention Logs", accent: COLORS.amber },
+            common.React.createElement(GlassCard, { title: "AFK Mode & Mention Logs", accent: COLORS.amber, accentGlow: COLORS.amberGlow },
                 common.React.createElement(ToggleRow, { label: "AFK Auto-Reply", subLabel: "Auto-reply when mentioned or DMed (5 min cooldown per user).", value: s.afk.isOn, accent: COLORS.amber, onValueChange: (v) => {
                         s.afk.isOn = v;
                         if (v)
@@ -4439,7 +4614,7 @@ function Settings() {
                         s.afk.logsEnabled = v;
                         forceUpdate();
                     } }),
-                common.React.createElement(View, { style: { marginTop: 10 } },
+                common.React.createElement(View, { style: { marginTop: 12 } },
                     common.React.createElement(FieldInput, { label: "AFK Reason", value: s.afk.reason, placeholder: "I'm currently AFK.", onChange: (v) => {
                             s.afk.reason = v;
                         } })),
@@ -4448,13 +4623,13 @@ function Settings() {
                         .slice(0, 8)
                         .map((l) => `[${l.time}] ${l.user} (${l.guild}/#${l.channel}): ${l.content}`)
                         .join("\n")),
-                    common.React.createElement(ActionButton, { title: "Clear AFK Logs", color: COLORS.danger, onPress: () => {
+                    common.React.createElement(ActionButton, { title: "Clear AFK Logs", color: COLORS.danger, glow: COLORS.dangerGlow, onPress: () => {
                             s.afk.logs = [];
                             forceUpdate();
                             toasts.showToast("AFK logs cleared");
                         } })))))),
         tab === "rpc" && (common.React.createElement(common.React.Fragment, null,
-            common.React.createElement(SectionCard, { title: "Rich Presence Status", subtitle: rpcSummary, accent: COLORS.green },
+            common.React.createElement(GlassCard, { title: "Rich Presence Status", subtitle: rpcSummary, accent: COLORS.green, accentGlow: COLORS.greenGlow },
                 common.React.createElement(ToggleRow, { label: "Enable RPC", subLabel: "Broadcasts Rich Presence via Discord LOCAL_ACTIVITY_UPDATE.", value: s.rpc.enabled, accent: COLORS.green, onValueChange: (v) => {
                         s.rpc.enabled = v;
                         if (v)
@@ -4465,7 +4640,7 @@ function Settings() {
                         }
                         forceUpdate();
                     } }),
-                common.React.createElement(View, { style: { marginTop: 10 } },
+                common.React.createElement(View, { style: { marginTop: 12 } },
                     common.React.createElement(ChipRow, { label: "Activity Type", options: ACTIVITY_TYPES, selected: s.rpc.type, onSelect: (val) => {
                             s.rpc.type = val;
                             forceUpdate();
@@ -4484,7 +4659,7 @@ function Settings() {
                     common.React.createElement(FieldInput, { label: "State (Third Line)", value: s.rpc.state, placeholder: "Level 99", onChange: (v) => {
                             s.rpc.state = v;
                         } }))),
-            common.React.createElement(SectionCard, { title: "Platform & App Spoofing", subtitle: "Displays PlayStation 5 (PS5 tag) or Crunchyroll app badges on your RPC.", accent: "#0070D1" },
+            common.React.createElement(GlassCard, { title: "Platform & App Spoofing", subtitle: "Displays PlayStation 5 (PS5 tag) or Crunchyroll app badges on your RPC.", accent: "#0070D1", accentGlow: "rgba(0, 112, 209, 0.4)" },
                 common.React.createElement(ToggleRow, { label: "Enable App / Platform Spoofing", subLabel: "Overrides Application ID & sets platform tag when PlayStation is chosen.", value: s.rpc.spoofEnabled, accent: "#0070D1", onValueChange: (v) => {
                         s.rpc.spoofEnabled = v;
                         if (v && s.rpc.spoofType === "none") {
@@ -4495,10 +4670,10 @@ function Settings() {
                         if (s.rpc.enabled)
                             void applyRpc();
                     } }),
-                common.React.createElement(View, { style: { flexDirection: "row", gap: 8, marginTop: 10, marginBottom: 12 } }, ["playstation", "crunchyroll"].map((key) => {
+                common.React.createElement(View, { style: { flexDirection: "row", gap: 9, marginTop: 12, marginBottom: 14 } }, ["playstation", "crunchyroll"].map((key) => {
                     const app = SPOOF_APPS[key];
                     const active = s.rpc.spoofEnabled && s.rpc.spoofType === key;
-                    return (common.React.createElement(TouchableOpacity, { key: key, activeOpacity: 0.8, onPress: () => {
+                    return (common.React.createElement(TouchableOpacity, { key: key, activeOpacity: 0.75, onPress: () => {
                             s.rpc.spoofEnabled = true;
                             s.rpc.spoofType = key;
                             if (key === "playstation")
@@ -4512,16 +4687,16 @@ function Settings() {
                         }, style: {
                             flex: 1,
                             alignItems: "center",
-                            paddingVertical: 12,
-                            paddingHorizontal: 8,
-                            borderRadius: 12,
-                            backgroundColor: active ? "rgba(0,112,209,0.22)" : COLORS.inputBg,
+                            paddingVertical: 14,
+                            paddingHorizontal: 10,
+                            borderRadius: 13,
+                            backgroundColor: active ? "rgba(0, 112, 209, 0.22)" : COLORS.inputBg,
                             borderWidth: 1.5,
                             borderColor: active ? "#0070D1" : COLORS.inputBorder,
                         } },
-                        common.React.createElement(Image, { source: { uri: app.icon }, style: { width: 34, height: 34, borderRadius: 8, marginBottom: 6 } }),
-                        common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "700" } }, app.name),
-                        common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 10, marginTop: 2 } }, key === "playstation" ? "Adds PS5 Tag" : "App Override")));
+                        common.React.createElement(Image, { source: { uri: app.icon }, style: { width: 36, height: 36, borderRadius: 9, marginBottom: 7 } }),
+                        common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "800" } }, app.name),
+                        common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 10, marginTop: 3 } }, key === "playstation" ? "Adds PS5 Tag" : "App Override")));
                 })),
                 common.React.createElement(ChipRow, { label: "Platform Tag (activity.platform)", options: PLATFORM_TAGS, selected: s.rpc.platform || "", onSelect: (val) => {
                         s.rpc.platform = val;
@@ -4529,7 +4704,7 @@ function Settings() {
                         if (s.rpc.enabled)
                             void applyRpc();
                     } })),
-            common.React.createElement(SectionCard, { title: "Game Spoofing", subtitle: "Overrides custom fields above with a native game presence + PS5 tag.", accent: "#FF6B81" },
+            common.React.createElement(GlassCard, { title: "Game Spoofing", subtitle: "Overrides custom fields above with a native game presence + PS5 tag.", accent: "#FF6B81", accentGlow: "rgba(255, 107, 129, 0.4)" },
                 common.React.createElement(ToggleRow, { label: "Enable Game Spoofing", subLabel: s.rpc.gameSpoofing && SPOOF_GAMES[s.rpc.selectedGame]
                         ? `Active: ${SPOOF_GAMES[s.rpc.selectedGame].name}`
                         : "Select a game preset below", value: s.rpc.gameSpoofing, accent: "#FF6B81", onValueChange: (v) => {
@@ -4543,12 +4718,12 @@ function Settings() {
                 common.React.createElement(View, { style: {
                         flexDirection: "row",
                         flexWrap: "wrap",
-                        gap: 8,
-                        marginTop: 10,
-                        opacity: s.rpc.gameSpoofing ? 1 : 0.65,
+                        gap: 9,
+                        marginTop: 12,
+                        opacity: s.rpc.gameSpoofing ? 1 : 0.6,
                     } }, Object.entries(SPOOF_GAMES).map(([key, g]) => {
                     const active = s.rpc.selectedGame === key;
-                    return (common.React.createElement(TouchableOpacity, { key: key, activeOpacity: 0.8, onPress: () => {
+                    return (common.React.createElement(TouchableOpacity, { key: key, activeOpacity: 0.75, onPress: () => {
                             s.rpc.gameSpoofing = true;
                             s.rpc.selectedGame = key;
                             s.rpc.epochGameTimestamp = Date.now();
@@ -4560,23 +4735,23 @@ function Settings() {
                             width: "48%",
                             flexDirection: "row",
                             alignItems: "center",
-                            padding: 9,
-                            borderRadius: 10,
-                            backgroundColor: active ? "rgba(255,107,129,0.18)" : COLORS.inputBg,
+                            padding: 10,
+                            borderRadius: 11,
+                            backgroundColor: active ? "rgba(255, 107, 129, 0.18)" : COLORS.inputBg,
                             borderWidth: 1.5,
                             borderColor: active ? "#FF6B81" : COLORS.inputBorder,
                         } },
-                        common.React.createElement(Image, { source: { uri: g.img }, style: { width: 28, height: 28, borderRadius: 6, marginRight: 8 } }),
+                        common.React.createElement(Image, { source: { uri: g.img }, style: { width: 30, height: 30, borderRadius: 7, marginRight: 9 } }),
                         common.React.createElement(View, { style: { flex: 1 } },
-                            common.React.createElement(Text, { numberOfLines: 1, style: { color: COLORS.text, fontSize: 12, fontWeight: "700" } }, g.name),
+                            common.React.createElement(Text, { numberOfLines: 1, style: { color: COLORS.text, fontSize: 12, fontWeight: "800" } }, g.name),
                             common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 10 } }, "PS5"))));
                 }))),
-            common.React.createElement(SectionCard, { title: "Time & Progress Bar (Spotify Style)", accent: "#1DB954" },
+            common.React.createElement(GlassCard, { title: "Time & Progress Bar (Spotify Style)", accent: "#1DB954", accentGlow: "rgba(29, 185, 84, 0.4)" },
                 common.React.createElement(ToggleRow, { label: "Enable Progress Bar", subLabel: "Shows elapsed / total duration progress bar on your activity.", value: s.rpc.enableProgressBar, accent: "#1DB954", onValueChange: (v) => {
                         s.rpc.enableProgressBar = v;
                         forceUpdate();
                     } }),
-                common.React.createElement(View, { style: { marginTop: 10 } },
+                common.React.createElement(View, { style: { marginTop: 12 } },
                     common.React.createElement(FieldInput, { label: "Start Elapsed Offset (0 = now)", value: String(s.rpc.startOffsetVal || ""), placeholder: "e.g. 5", keyboardType: "numeric", onChange: (v) => {
                             s.rpc.startOffsetVal = parseInt(v, 10) || 0;
                         } }),
@@ -4600,7 +4775,7 @@ function Settings() {
                                 s.rpc.endDurationUnit = val;
                                 forceUpdate();
                             } }))))),
-            common.React.createElement(SectionCard, { title: "Images & Interactive Buttons" },
+            common.React.createElement(GlassCard, { title: "Images & Interactive Buttons" },
                 common.React.createElement(FieldInput, { label: "Large Image URL or Asset Key", value: s.rpc.largeImage, placeholder: "https://...", onChange: (v) => {
                         s.rpc.largeImage = v;
                     } }),
@@ -4625,14 +4800,14 @@ function Settings() {
                 common.React.createElement(FieldInput, { label: "Button 2 URL", value: s.rpc.button2Url, placeholder: "https://...", onChange: (v) => {
                         s.rpc.button2Url = v;
                     } }),
-                common.React.createElement(ActionButton, { title: "Apply & Save RPC", color: COLORS.green, onPress: () => {
+                common.React.createElement(ActionButton, { title: "Apply & Save RPC", color: COLORS.green, glow: COLORS.greenGlow, onPress: () => {
                         s.rpc.enabled = true;
                         startRpcLoop();
                         void applyRpc();
                         forceUpdate();
                         toasts.showToast("RPC applied");
                     } }),
-                common.React.createElement(ActionButton, { title: "Clear RPC", color: COLORS.danger, onPress: () => {
+                common.React.createElement(ActionButton, { title: "Clear RPC", color: COLORS.danger, glow: COLORS.dangerGlow, onPress: () => {
                         s.rpc.enabled = false;
                         stopRpcLoop();
                         clearRpc();
@@ -4640,7 +4815,7 @@ function Settings() {
                         toasts.showToast("RPC cleared");
                     } })))),
         tab === "ai" && (common.React.createElement(common.React.Fragment, null,
-            common.React.createElement(SectionCard, { title: "Fast Model (Primary)", subtitle: "Connect OpenAI, Gemini, Anthropic, Groq, OpenRouter, DeepSeek, Ollama, or any Base URL.", accent: "#A855F7" },
+            common.React.createElement(GlassCard, { title: "Fast Model (Primary)", subtitle: "Connect OpenAI, Gemini, Anthropic, Groq, OpenRouter, DeepSeek, Ollama, or any Base URL.", accent: "#A855F7", accentGlow: COLORS.purpleGlow },
                 common.React.createElement(ChipRow, { label: "Provider", options: AI_PROVIDERS.map((p) => ({ value: p.id, label: p.label })), selected: s.ai.fastProvider, onSelect: (val) => {
                         const meta = AI_PROVIDERS.find((p) => p.id === val);
                         s.ai.fastProvider = val;
@@ -4699,7 +4874,7 @@ function Settings() {
                             toasts.showToast(msg);
                         });
                     } }),
-                common.React.createElement(ActionButton, { title: "Test Fast Model", color: "#A855F7", onPress: () => {
+                common.React.createElement(ActionButton, { title: "Test Fast Model", color: "#A855F7", glow: COLORS.purpleGlow, onPress: () => {
                         setAiTestOut("Testing Fast model...");
                         testAiTier("fast")
                             .then((res) => {
@@ -4712,9 +4887,9 @@ function Settings() {
                             toasts.showToast(msg);
                         });
                     } }),
-                aiTestOut ? (common.React.createElement(View, { style: { marginTop: 8 } },
+                aiTestOut ? (common.React.createElement(View, { style: { marginTop: 10 } },
                     common.React.createElement(components.Codeblock, null, aiTestOut))) : null),
-            common.React.createElement(SectionCard, { title: "Deep Model & Smart Routing", subtitle: "Optional heavier model for complex prompts, code, !!prefix, or automatic error fallback.", accent: "#EC4899" },
+            common.React.createElement(GlassCard, { title: "Deep Model & Smart Routing", subtitle: "Optional heavier model for complex prompts, code, !!prefix, or automatic error fallback.", accent: "#EC4899", accentGlow: COLORS.pinkGlow },
                 common.React.createElement(ToggleRow, { label: "Auto Route (Fast \u2194 Deep)", subLabel: "Routes complex/code/!! messages to Deep model automatically when set.", value: s.ai.autoRoute, accent: "#EC4899", onValueChange: (v) => {
                         s.ai.autoRoute = v;
                         forceUpdate();
@@ -4731,7 +4906,7 @@ function Settings() {
                         s.ai.showModelBadge = v;
                         forceUpdate();
                     } }),
-                common.React.createElement(View, { style: { marginTop: 10 } },
+                common.React.createElement(View, { style: { marginTop: 12 } },
                     common.React.createElement(ChipRow, { label: "Multi-Model Strategy (when >1 Fast or Deep model connected)", options: [
                             { value: "fallback", label: "Fallback Chain" },
                             { value: "round_robin", label: "Round-Robin" },
@@ -4797,13 +4972,13 @@ function Settings() {
                                 toasts.showToast(msg);
                             });
                         } }),
-                    common.React.createElement(ActionButton, { title: "Disable Deep Model", color: "#4E5058", onPress: () => {
+                    common.React.createElement(ActionButton, { title: "Disable Deep Model", color: "#4E5058", glow: "rgba(78, 80, 88, 0.3)", onPress: () => {
                             s.ai.deepModel = "";
                             s.ai.deepBaseUrl = "";
                             forceUpdate();
                             toasts.showToast("Deep model cleared");
                         } }),
-                    common.React.createElement(ActionButton, { title: "Test Deep Model", color: "#EC4899", onPress: () => {
+                    common.React.createElement(ActionButton, { title: "Test Deep Model", color: "#EC4899", glow: COLORS.pinkGlow, onPress: () => {
                             setAiTestOut("Testing Deep model...");
                             testAiTier("deep")
                                 .then((res) => {
@@ -4816,7 +4991,7 @@ function Settings() {
                                 toasts.showToast(msg);
                             });
                         } }))),
-            common.React.createElement(SectionCard, { title: "AI Tools & Context", subtitle: "Web search, URL reading, vision, reply quotes, and message batching.", accent: "#06B6D4" },
+            common.React.createElement(GlassCard, { title: "AI Tools & Context", subtitle: "Web search, URL reading, vision, reply quotes, and message batching.", accent: "#06B6D4", accentGlow: COLORS.cyanGlow },
                 common.React.createElement(ToggleRow, { label: "Contextual System Prompt", subLabel: "Includes current time, sender name, and server/channel context.", value: s.ai.enableContextualPrompt, accent: "#06B6D4", onValueChange: (v) => {
                         s.ai.enableContextualPrompt = v;
                         forceUpdate();
@@ -4841,7 +5016,7 @@ function Settings() {
                         s.ai.enableBraveSearch = v;
                         forceUpdate();
                     } }),
-                s.ai.enableBraveSearch && (common.React.createElement(View, { style: { marginTop: 8 } },
+                s.ai.enableBraveSearch && (common.React.createElement(View, { style: { marginTop: 10 } },
                     common.React.createElement(FieldInput, { label: "Brave Search API Key", value: s.ai.braveApiKey, placeholder: "BSA...", onChange: (v) => {
                             s.ai.braveApiKey = v;
                         } }))),
@@ -4853,11 +5028,11 @@ function Settings() {
                         s.ai.enableBatching = v;
                         forceUpdate();
                     } }),
-                s.ai.enableBatching && (common.React.createElement(View, { style: { marginTop: 8 } },
+                s.ai.enableBatching && (common.React.createElement(View, { style: { marginTop: 10 } },
                     common.React.createElement(FieldInput, { label: "Batch Window (seconds)", value: String(s.ai.batchWindowSec || 4), keyboardType: "numeric", onChange: (v) => {
                             s.ai.batchWindowSec = parseInt(v, 10) || 4;
                         } })))),
-            common.React.createElement(SectionCard, { title: "Where AI Replies, Targeting & Image Gen", subtitle: "Configure DM/Server reply modes, detect servers (#general), target channels, and send AI messages or SD3 images.", accent: "#A855F7" },
+            common.React.createElement(GlassCard, { title: "Where AI Replies, Targeting & Image Gen", subtitle: "Configure DM/Server reply modes, detect servers (#general), target channels, and send AI messages or SD3 images.", accent: "#A855F7", accentGlow: COLORS.purpleGlow },
                 common.React.createElement(ChipRow, { label: "Direct Messages (DMs)", options: [
                         { value: "off", label: "Off" },
                         { value: "all", label: "All DMs" },
@@ -4886,7 +5061,7 @@ function Settings() {
                         s.ai.global = false;
                         forceUpdate();
                     } }),
-                s.ai.global && (common.React.createElement(ActionButton, { title: "Disable Legacy Global Mode (Stop Replying Everywhere)", color: COLORS.danger, onPress: () => {
+                s.ai.global && (common.React.createElement(ActionButton, { title: "Disable Legacy Global Mode (Stop Replying Everywhere)", color: COLORS.danger, glow: COLORS.dangerGlow, onPress: () => {
                         s.ai.global = false;
                         forceUpdate();
                         toasts.showToast("Legacy Global AI disabled");
@@ -4935,16 +5110,16 @@ function Settings() {
                 common.React.createElement(FieldInput, { label: "Blocked User IDs", value: s.ai.blockedUsers.join(", "), placeholder: "User IDs...", onChange: (v) => {
                         s.ai.blockedUsers = parseCsvList(v);
                     } }),
-                common.React.createElement(ActionButton, { title: "Clear AI Chat History", color: COLORS.danger, onPress: () => {
+                common.React.createElement(ActionButton, { title: "Clear AI Chat History", color: COLORS.danger, glow: COLORS.dangerGlow, onPress: () => {
                         s.ai.history = {};
                         toasts.showToast("AI conversation history cleared");
                     } })),
-            common.React.createElement(SectionCard, { title: "AI Persona & Behavior", accent: "#A855F7" },
+            common.React.createElement(GlassCard, { title: "AI Persona & Behavior", accent: "#A855F7", accentGlow: COLORS.purpleGlow },
                 common.React.createElement(ToggleRow, { label: "Disable Reply Ping", subLabel: "Send AI responses without replying/pinging the user.", value: s.ai.disablePing, onValueChange: (v) => {
                         s.ai.disablePing = v;
                         forceUpdate();
                     } }),
-                common.React.createElement(View, { style: { marginTop: 10 } },
+                common.React.createElement(View, { style: { marginTop: 12 } },
                     common.React.createElement(FieldInput, { label: "AI Name", value: s.ai.aiName, onChange: (v) => {
                             s.ai.aiName = v;
                         } }),
@@ -4961,25 +5136,25 @@ function Settings() {
                             s.ai.maxHistory = parseInt(v, 10) || 10;
                         } }))))),
         tab === "tools" && (common.React.createElement(common.React.Fragment, null,
-            common.React.createElement(SectionCard, { title: "Discord Quest Auto-Completer", subtitle: `Status: ${questRunner.running ? "Running..." : "Idle"} • Supports Video, Mobile Video, Desktop/Xbox/PS Play, Activity & Achievements`, accent: COLORS.green },
-                common.React.createElement(ActionButton, { title: questRunner.running ? "Quest Runner Active..." : "Start Active Quests", color: COLORS.green, onPress: () => {
+            common.React.createElement(GlassCard, { title: "Discord Quest Auto-Completer", subtitle: `Status: ${questRunner.running ? "Running..." : "Idle"} • Supports Video, Mobile Video, Desktop/Xbox/PS Play, Activity & Achievements`, accent: COLORS.green, accentGlow: COLORS.greenGlow },
+                common.React.createElement(ActionButton, { title: questRunner.running ? "Quest Runner Active..." : "Start Active Quests", color: COLORS.green, glow: COLORS.greenGlow, onPress: () => {
                         if (!questRunner.running)
                             void questRunner.runAllValid();
                     } }),
-                common.React.createElement(ActionButton, { title: "Claim Completed Rewards", color: COLORS.accent, onPress: () => {
+                common.React.createElement(ActionButton, { title: "Claim Completed Rewards", color: COLORS.accent, glow: COLORS.accentGlow, onPress: () => {
                         questRunner.claimAllRewards().then((msg) => toasts.showToast(msg));
                     } }),
-                common.React.createElement(ActionButton, { title: "Stop Quest Runner", color: COLORS.danger, onPress: () => questRunner.stopAll() }),
-                questRunner.logs.length > 0 && (common.React.createElement(View, { style: { marginTop: 10 } },
+                common.React.createElement(ActionButton, { title: "Stop Quest Runner", color: COLORS.danger, glow: COLORS.dangerGlow, onPress: () => questRunner.stopAll() }),
+                questRunner.logs.length > 0 && (common.React.createElement(View, { style: { marginTop: 12 } },
                     common.React.createElement(components.Codeblock, null, questRunner.logs.slice(0, 12).join("\n"))))),
-            common.React.createElement(SectionCard, { title: "Server Cloner", accent: "#F97316" },
+            common.React.createElement(GlassCard, { title: "Server Cloner", accent: "#F97316", accentGlow: "rgba(249, 115, 22, 0.4)" },
                 common.React.createElement(FieldInput, { label: "Source Guild ID", value: cloneSrc, placeholder: "Guild ID to copy from", onChange: setCloneSrc }),
                 common.React.createElement(FieldInput, { label: "Target Guild ID", value: cloneDst, placeholder: "Guild ID to overwrite", onChange: setCloneDst }),
                 common.React.createElement(ToggleRow, { label: "Delete Existing Target Channels", value: cloneDelCh, onValueChange: setCloneDelCh }),
                 common.React.createElement(ToggleRow, { label: "Delete Existing Target Roles", value: cloneDelRoles, onValueChange: setCloneDelRoles }),
                 common.React.createElement(ToggleRow, { label: "Clone Emojis", value: cloneEmojis, onValueChange: setCloneEmojis }),
                 common.React.createElement(ToggleRow, { label: "Clone Server Name & Icon", value: cloneInfo, onValueChange: setCloneInfo }),
-                common.React.createElement(ActionButton, { title: serverCloner.running ? "Cloning in Progress..." : "Start Server Clone", onPress: () => {
+                common.React.createElement(ActionButton, { title: serverCloner.running ? "Cloning in Progress..." : "Start Server Clone", color: "#F97316", glow: "rgba(249, 115, 22, 0.4)", onPress: () => {
                         if (!cloneSrc.trim() || !cloneDst.trim()) {
                             toasts.showToast("Enter both Source and Target Guild IDs");
                             return;
@@ -4994,11 +5169,11 @@ function Settings() {
                             .then((msg) => toasts.showToast(msg))
                             .catch((e) => toasts.showToast(`Clone failed: ${e?.message || e}`));
                     } }),
-                common.React.createElement(ActionButton, { title: "Stop Cloner", color: COLORS.danger, onPress: () => serverCloner.stop() }),
-                serverCloner.logs.length > 0 && (common.React.createElement(View, { style: { marginTop: 10 } },
+                common.React.createElement(ActionButton, { title: "Stop Cloner", color: COLORS.danger, glow: COLORS.dangerGlow, onPress: () => serverCloner.stop() }),
+                serverCloner.logs.length > 0 && (common.React.createElement(View, { style: { marginTop: 12 } },
                     common.React.createElement(components.Codeblock, null, serverCloner.logs.slice(0, 15).join("\n"))))))),
         tab === "auto" && (common.React.createElement(common.React.Fragment, null,
-            common.React.createElement(SectionCard, { title: "Clipboard Snippets (/chrolo-clip)" },
+            common.React.createElement(GlassCard, { title: "Clipboard Snippets (/chrolo-clip)" },
                 common.React.createElement(FieldInput, { label: "Trigger Key", value: clipKey, placeholder: "e.g. rules", onChange: setClipKey }),
                 common.React.createElement(FieldInput, { label: "Response Text", value: clipVal, placeholder: "Text to send...", multiline: true, onChange: setClipVal }),
                 common.React.createElement(ActionButton, { title: "Save Clipboard Snippet", onPress: () => {
@@ -5015,12 +5190,12 @@ function Settings() {
                         forceUpdate();
                         toasts.showToast(`Deleted ${k}`);
                     } })))),
-            common.React.createElement(SectionCard, { title: "Auto-Reactions", accent: COLORS.amber },
+            common.React.createElement(GlassCard, { title: "Auto-Reactions", accent: COLORS.amber, accentGlow: COLORS.amberGlow },
                 common.React.createElement(ToggleRow, { label: "Global Auto-Reactions", value: s.reactions.global, accent: COLORS.amber, onValueChange: (v) => {
                         s.reactions.global = v;
                         forceUpdate();
                     } }),
-                common.React.createElement(View, { style: { marginTop: 10 } },
+                common.React.createElement(View, { style: { marginTop: 12 } },
                     common.React.createElement(FieldInput, { label: "Text Trigger (or User ID)", value: reactTrigger, placeholder: "keyword or user ID", onChange: setReactTrigger }),
                     common.React.createElement(FieldInput, { label: "Emoji (unicode or <:name:id>)", value: reactEmoji, placeholder: "\uD83D\uDD25", onChange: setReactEmoji })),
                 common.React.createElement(ActionButton, { title: "Add Text Reaction Trigger", onPress: () => {
@@ -5034,7 +5209,7 @@ function Settings() {
                         forceUpdate();
                         toasts.showToast("Added text trigger");
                     } }),
-                common.React.createElement(ActionButton, { title: "Add User ID Reaction Trigger", color: "#3B82F6", onPress: () => {
+                common.React.createElement(ActionButton, { title: "Add User ID Reaction Trigger", color: "#3B82F6", glow: "rgba(59, 130, 246, 0.4)", onPress: () => {
                         if (!reactTrigger.trim() || !reactEmoji.trim())
                             return;
                         const list = s.reactions.userTriggers[reactTrigger.trim()] || [];
@@ -5053,7 +5228,7 @@ function Settings() {
                         delete s.reactions.userTriggers[k];
                         forceUpdate();
                     } })))),
-            common.React.createElement(SectionCard, { title: "Auto-Message Timers" },
+            common.React.createElement(GlassCard, { title: "Auto-Message Timers" },
                 common.React.createElement(FieldInput, { label: "Channel ID", value: autoCh, onChange: setAutoCh }),
                 common.React.createElement(FieldInput, { label: "Message", value: autoMsgText, multiline: true, onChange: setAutoMsgText }),
                 common.React.createElement(FieldInput, { label: "Interval (minutes)", value: autoInterval, keyboardType: "numeric", onChange: setAutoInterval }),
@@ -5078,7 +5253,7 @@ function Settings() {
                         syncSchedulers();
                         forceUpdate();
                     } })))),
-            common.React.createElement(SectionCard, { title: "Channel Mirror" },
+            common.React.createElement(GlassCard, { title: "Channel Mirror" },
                 common.React.createElement(FieldInput, { label: "Source Channel ID", value: mirrorSrc, onChange: setMirrorSrc }),
                 common.React.createElement(FieldInput, { label: "Target Channel ID (if no webhook)", value: mirrorDst, onChange: setMirrorDst }),
                 common.React.createElement(FieldInput, { label: "Webhook URL (optional)", value: mirrorWebhook, onChange: setMirrorWebhook }),
@@ -5101,7 +5276,7 @@ function Settings() {
                         delete s.mirrors[src];
                         forceUpdate();
                     } })))),
-            common.React.createElement(SectionCard, { title: "Text Welcomer" },
+            common.React.createElement(GlassCard, { title: "Text Welcomer" },
                 common.React.createElement(FieldInput, { label: "Guild ID", value: welcomeGuild, onChange: setWelcomeGuild }),
                 common.React.createElement(FieldInput, { label: "Welcome Channel ID", value: welcomeCh, onChange: setWelcomeCh }),
                 common.React.createElement(FieldInput, { label: "Message ({user}, {server}, {count})", value: welcomeText, multiline: true, onChange: setWelcomeText }),

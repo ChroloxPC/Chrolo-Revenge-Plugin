@@ -170,8 +170,9 @@ export function base64ToBytes(base64: string): Uint8Array {
     const clean = base64.replace(/[^A-Za-z0-9+/=]/g, "");
     const len = clean.length;
     if (!len) return new Uint8Array(0);
+    if (len % 4 === 1) return new Uint8Array(0);
     const pad = clean.endsWith("==") ? 2 : clean.endsWith("=") ? 1 : 0;
-    const out = new Uint8Array((len * 3) / 4 - pad);
+    const out = new Uint8Array(Math.max(0, Math.floor((len * 3) / 4 - pad)));
     const table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let p = 0;
     for (let i = 0; i < len; i += 4) {

@@ -269,6 +269,15 @@ export function initStorage(): ChroloStorage {
     if (!Array.isArray(storage.ai.fastModels)) storage.ai.fastModels = [];
     if (!Array.isArray(storage.ai.deepModels)) storage.ai.deepModels = [];
 
+    // Normalize legacy model-pool entries that predate the `enabled` flag so they
+    // aren't silently skipped as disabled by resolveTierSpecs.
+    const normalizePool = (pool: AiModelEndpoint[]): AiModelEndpoint[] =>
+        pool
+            .filter((m) => m && typeof m === "object" && m.provider && m.modelId)
+            .map((m) => ({ enabled: true, apiKey: "", baseUrl: "", ...(m as Partial<AiModelEndpoint>) })) as AiModelEndpoint[];
+    storage.ai.fastModels = normalizePool(storage.ai.fastModels);
+    storage.ai.deepModels = normalizePool(storage.ai.deepModels);
+
     storage.rpc = {
         enabled: false,
         type: 0,
