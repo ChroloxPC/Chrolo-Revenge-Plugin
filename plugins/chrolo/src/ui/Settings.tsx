@@ -16,7 +16,8 @@ import {
 import { questRunner } from "../modules/quests";
 import { serverCloner } from "../modules/cloner";
 import { syncSchedulers } from "../modules/automation";
-import { AI_PROVIDERS, discoverModels, pickPreferredModel, testAiTier, testModelEntry } from "../modules/ai";
+import { AI_PROVIDERS, discoverModels, generateNvidiaImage, pickPreferredModel, sendAiPromptToChannel, testAiTier, testModelEntry } from "../modules/ai";
+import { DetectedGuild, getDetectedGuilds } from "../lib/discord";
 
 const { ScrollView, View, Text, TouchableOpacity, TextInput, Image, Animated } = ReactNative;
 
@@ -641,6 +642,293 @@ function ConnectedModelsPanel({
                     )}
                 </View>
             )}
+        </View>
+    );
+}
+
+function ServerTargetAndImagePanel({
+    onAddChannelAlways,
+    onAddChannelMention,
+    onAddServerMention,
+}: {
+    onAddChannelAlways: (channelId: string, label: string) => void;
+    onAddChannelMention: (channelId: string, label: string) => void;
+    onAddServerMention: (guildId: string, label: string) => void;
+}) {
+    const [guilds, setGuilds] = React.useState<DetectedGuild[]>([]);
+    const [scanned, setScanned] = React.useState(false);
+    const [filter, setFilter] = React.useState("");
+    const [selectedGuildId, setSelectedGuildId] = React.useState("");
+    const [selectedChannelId, setSelectedChannelId] = React.useState("");
+    const [targetChannelId, setTargetChannelId] = React.useState("");
+    const [prompt, setPrompt] = React.useState("");
+    const [busy, setBusy] = React.useState<"ai" | "img" | null>(null);
+    const [status, setStatus] = React.useState("");
+
+    const detect = () => {
+        const list = getDetectedGuilds();
+        setGuilds(list);
+        setScanned(true);
+        if (list.length === 0) {
+            setStatus("No joined servers found in Discord cache yet. Open a server first, then tap Detect.");
+            showToast("No servers detected");
+            return;
+        }
+        const keepGuild = list.find((g) => g.id === selectedGuildId) || list[0];
+        setSelectedGuildId(keepGuild.id);
+        const preferredCh =
+            keepGuild.channels.find((c) => c.id === selectedChannelId) || keepGuild.channels[0];
+        if (preferredCh) {
+            setSelectedChannelId(preferredCh.id);
+            setTargetChannelId(preferredCh.id);
+        }
+        showToast(`Detected ${list.length} servers`);
+    };
+
+    const selectedGuild = guilds.find((g) => g.id === selectedGuildId) || null;
+    const selectedChannel =
+        selectedGuild?.channels.find((c) => c.id === selectedChannelId) || selectedGuild?.channels[0] || null;
+    const filteredGuilds = guilds.filter(
+        (g) => !filter.trim() || g.name.toLowerCase().includes(filter.trim().toLowerCase())
+    );
+
+    const pickGuild = (g: DetectedGuild) => {
+        setSelectedGuildId(g.id);
+        const defaultCh = g.channels[0]; // general is sorted first
+        const nextId = defaultCh?.id || "";
+        setSelectedChannelId(nextId);
+        if (nextId) setTargetChannelId(nextId);
+    };
+
+    const pickChannel = (chId: string) => {
+        setSelectedChannelId(chId);
+        setTargetChannelId(chId);
+    };
+
+    const activeTargetId = targetChannelId.trim() || selectedChannel?.id || "";
+
+    const handleSendAi = () => {
+        if (!prompt.trim() || !activeTargetId) {
+            showToast("Enter a message/prompt and target Channel ID");
+            return;
+        }
+        setBusy("ai");
+        setStatus(`Sending AI message to ${selectedChannel ? `#${selectedChannel.name}` : activeTargetId}...`);
+        sendAiPromptToChannel(prompt, activeTargetId)
+            .then((reply) => {
+                setBusy(null);
+                setStatus(`Sent AI reply: ${reply.slice(0, 120)}`);
+                showToast("AI message sent");
+            })
+            .catch((e) => {
+                setBusy(null);
+                const msg = `Send AI failed: ${e?.message || e}`;
+                setStatus(msg);
+                showToast(msg);
+            });
+    };
+
+    const handleSendImage = () => {
+        if (!prompt.trim() || !activeTargetId) {
+            showToast("Enter an image prompt and target Channel ID");
+            return;
+        }
+        setBusy("img");
+        setStatus(`Generating SD3 image for ${selectedChannel ? `#${selectedChannel.name}` : activeTargetId}...`);
+        generateNvidiaImage(prompt, activeTargetId)
+            .then(() => {
+                setBusy(null);
+                setStatus(`Image generated & sent to ${activeTargetId}`);
+                showToast("Image sent!");
+            })
+            .catch((e) => {
+                setBusy(null);
+                const msg = `Image failed: ${e?.message || e}`;
+                setStatus(msg);
+                showToast(msg);
+            });
+    };
+
+    return (
+        <View
+            style={{
+                backgroundColor: "rgba(88,101,242,0.08)",
+                borderWidth: 1,
+                borderColor: "rgba(88,101,242,0.28)",
+                borderRadius: 12,
+                padding: 10,
+                marginVertical: 10,
+            }}
+        >
+            <Text style={{ color: COLORS.text, fontSize: 13, fontWeight: "700", marginBottom: 4 }}>
+                Server Detector, Direct AI Send & Image Target
+            </Text>
+            <Text style={{ color: COLORS.muted, fontSize: 11, marginBottom: 8 }}>
+                Detect servers, auto-pick #general, add to AI auto-reply, or send AI text / Nvidia SD3 images directly.
+            </Text>
+
+            <ActionButton
+                title={scanned ? `Refresh Detected Servers (${guilds.length})` : "Detect Servers & Channels"}
+                color="#6366F1"
+                onPress={detect}
+            />
+
+            {guilds.length > 0 && (
+                <View style={{ marginTop: 8 }}>
+                    {guilds.length > 6 && (
+                        <FieldInput
+                            label="Filter Servers"
+                            value={filter}
+                            placeholder="Type server name..."
+                            onChange={setFilter}
+                        />
+                    )}
+                    <ChipRow
+                        label={`Select Server (${filteredGuilds.length})`}
+                        options={filteredGuilds.slice(0, 20).map((g) => ({ value: g.id, label: g.name }))}
+                        selected={selectedGuild?.id}
+                        onSelect={(gid) => {
+                            const found = guilds.find((g) => g.id === gid);
+                            if (found) pickGuild(found);
+                        }}
+                    />
+                    {selectedGuild && selectedGuild.channels.length > 0 && (
+                        <ChipRow
+                            label={`Text Channels in ${selectedGuild.name} (#general first)`}
+                            options={selectedGuild.channels.slice(0, 20).map((c) => ({
+                                value: c.id,
+                                label: `#${c.name}`,
+                            }))}
+                            selected={selectedChannel?.id}
+                            onSelect={pickChannel}
+                        />
+                    )}
+                    {selectedGuild && (
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+                            {selectedChannel && (
+                                <>
+                                    <TouchableOpacity
+                                        onPress={() => onAddChannelAlways(selectedChannel.id, `#${selectedChannel.name}`)}
+                                        style={{
+                                            paddingHorizontal: 10,
+                                            paddingVertical: 7,
+                                            borderRadius: 8,
+                                            backgroundColor: "rgba(35,165,90,0.25)",
+                                            borderWidth: 1,
+                                            borderColor: COLORS.green,
+                                        }}
+                                    >
+                                        <Text style={{ color: "#86EFAC", fontSize: 11, fontWeight: "700" }}>
+                                            {`+ Add #${selectedChannel.name} (Always Reply)`}
+                                        </Text>
+                                    </TouchableOpacity>
+                                    <TouchableOpacity
+                                        onPress={() => onAddChannelMention(selectedChannel.id, `#${selectedChannel.name}`)}
+                                        style={{
+                                            paddingHorizontal: 10,
+                                            paddingVertical: 7,
+                                            borderRadius: 8,
+                                            backgroundColor: "rgba(88,101,242,0.24)",
+                                            borderWidth: 1,
+                                            borderColor: COLORS.accent,
+                                        }}
+                                    >
+                                        <Text style={{ color: "#C7D2FE", fontSize: 11, fontWeight: "700" }}>
+                                            {`+ Add #${selectedChannel.name} (Mention)`}
+                                        </Text>
+                                    </TouchableOpacity>
+                                </>
+                            )}
+                            <TouchableOpacity
+                                onPress={() => onAddServerMention(selectedGuild.id, selectedGuild.name)}
+                                style={{
+                                    paddingHorizontal: 10,
+                                    paddingVertical: 7,
+                                    borderRadius: 8,
+                                    backgroundColor: "rgba(168,85,247,0.24)",
+                                    borderWidth: 1,
+                                    borderColor: "#A855F7",
+                                }}
+                            >
+                                <Text style={{ color: "#E9D5FF", fontSize: 11, fontWeight: "700" }}>
+                                    {`+ Add Server "${selectedGuild.name}" (Mention)`}
+                                </Text>
+                            </TouchableOpacity>
+                        </View>
+                    )}
+                </View>
+            )}
+
+            <View style={{ marginTop: 6 }}>
+                <FieldInput
+                    label="Target Channel / DM ID (AI Send & Image Gen)"
+                    value={targetChannelId}
+                    placeholder="Pick a server channel above or paste Channel ID..."
+                    onChange={setTargetChannelId}
+                />
+                {activeTargetId ? (
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 }}>
+                        <TouchableOpacity
+                            onPress={() => onAddChannelAlways(activeTargetId, activeTargetId)}
+                            style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 6,
+                                borderRadius: 8,
+                                backgroundColor: "rgba(35,165,90,0.2)",
+                                borderWidth: 1,
+                                borderColor: "rgba(35,165,90,0.6)",
+                            }}
+                        >
+                            <Text style={{ color: "#86EFAC", fontSize: 11, fontWeight: "700" }}>
+                                + Add Target ID → Always Reply
+                            </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                            onPress={() => onAddChannelMention(activeTargetId, activeTargetId)}
+                            style={{
+                                paddingHorizontal: 10,
+                                paddingVertical: 6,
+                                borderRadius: 8,
+                                backgroundColor: "rgba(88,101,242,0.2)",
+                                borderWidth: 1,
+                                borderColor: "rgba(88,101,242,0.6)",
+                            }}
+                        >
+                            <Text style={{ color: "#C7D2FE", fontSize: 11, fontWeight: "700" }}>
+                                + Target ID → Mention Reply
+                            </Text>
+                        </TouchableOpacity>
+                    </View>
+                ) : null}
+                <FieldInput
+                    label="AI Message or Image Prompt"
+                    value={prompt}
+                    placeholder="Ask AI to say something or describe an image to send..."
+                    multiline
+                    onChange={setPrompt}
+                />
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                    <View style={{ flex: 1 }}>
+                        <ActionButton
+                            title={busy === "ai" ? "Sending AI..." : "Send AI Message"}
+                            color="#8B5CF6"
+                            onPress={handleSendAi}
+                        />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                        <ActionButton
+                            title={busy === "img" ? "Generating..." : "Generate Image"}
+                            color="#EC4899"
+                            onPress={handleSendImage}
+                        />
+                    </View>
+                </View>
+                {status ? (
+                    <View style={{ marginTop: 8 }}>
+                        <Codeblock>{status}</Codeblock>
+                    </View>
+                ) : null}
+            </View>
         </View>
     );
 }
@@ -1759,8 +2047,8 @@ export default function Settings() {
                     </SectionCard>
 
                     <SectionCard
-                        title="Where AI Replies (DMs & Servers)"
-                        subtitle="Configure Direct Messages, Group DMs, and Servers separately."
+                        title="Where AI Replies, Targeting & Image Gen"
+                        subtitle="Configure DM/Server reply modes, detect servers (#general), target channels, and send AI messages or SD3 images."
                         accent="#A855F7"
                     >
                         <ChipRow
@@ -1817,6 +2105,93 @@ export default function Settings() {
                                 }}
                             />
                         )}
+
+                        <ServerTargetAndImagePanel
+                            onAddChannelAlways={(channelId, label) => {
+                                if (!s.ai.freeWillChannels.includes(channelId)) {
+                                    s.ai.freeWillChannels = [...s.ai.freeWillChannels, channelId];
+                                    forceUpdate();
+                                    showToast(`Added ${label} to Always Reply`);
+                                } else {
+                                    showToast(`${label} already in Always Reply`);
+                                }
+                            }}
+                            onAddChannelMention={(channelId, label) => {
+                                if (!s.ai.enabledChannels.includes(channelId)) {
+                                    s.ai.enabledChannels = [...s.ai.enabledChannels, channelId];
+                                }
+                                s.ai.serverMode = "selected";
+                                s.ai.global = false;
+                                forceUpdate();
+                                showToast(`Added ${label} to Mention Reply`);
+                            }}
+                            onAddServerMention={(guildId, label) => {
+                                if (!s.ai.enabledServers.includes(guildId)) {
+                                    s.ai.enabledServers = [...s.ai.enabledServers, guildId];
+                                }
+                                s.ai.serverMode = "selected";
+                                s.ai.global = false;
+                                forceUpdate();
+                                showToast(`Added ${label} to Mention Servers`);
+                            }}
+                        />
+
+                        <FieldInput
+                            label="Nvidia SD3 API Key (/chrolo-img & Generate Image)"
+                            value={s.ai.nvidiaApiKey}
+                            placeholder="nvapi-..."
+                            onChange={(v) => {
+                                s.ai.nvidiaApiKey = v;
+                            }}
+                        />
+                        <FieldInput
+                            label="Free-Will Channels (Always Reply)"
+                            value={s.ai.freeWillChannels.join(", ")}
+                            placeholder="Channel IDs..."
+                            onChange={(v) => {
+                                s.ai.freeWillChannels = parseCsvList(v);
+                            }}
+                        />
+                        <FieldInput
+                            label="Enabled Channels (Mention)"
+                            value={s.ai.enabledChannels.join(", ")}
+                            placeholder="Channel IDs..."
+                            onChange={(v) => {
+                                s.ai.enabledChannels = parseCsvList(v);
+                            }}
+                        />
+                        <FieldInput
+                            label="Enabled Servers (Mention)"
+                            value={s.ai.enabledServers.join(", ")}
+                            placeholder="Guild IDs..."
+                            onChange={(v) => {
+                                s.ai.enabledServers = parseCsvList(v);
+                            }}
+                        />
+                        <FieldInput
+                            label="DM User IDs"
+                            value={s.ai.dmUsers.join(", ")}
+                            placeholder="User IDs..."
+                            onChange={(v) => {
+                                s.ai.dmUsers = parseCsvList(v);
+                            }}
+                        />
+                        <FieldInput
+                            label="Blocked User IDs"
+                            value={s.ai.blockedUsers.join(", ")}
+                            placeholder="User IDs..."
+                            onChange={(v) => {
+                                s.ai.blockedUsers = parseCsvList(v);
+                            }}
+                        />
+                        <ActionButton
+                            title="Clear AI Chat History"
+                            color={COLORS.danger}
+                            onPress={() => {
+                                s.ai.history = {};
+                                showToast("AI conversation history cleared");
+                            }}
+                        />
                     </SectionCard>
 
                     <SectionCard title="AI Persona & Behavior" accent="#A855F7">
@@ -1870,65 +2245,6 @@ export default function Settings() {
                                 }}
                             />
                         </View>
-                    </SectionCard>
-
-                    <SectionCard title="Targeting & Image Gen">
-                        <FieldInput
-                            label="Enabled Channels (Mention)"
-                            value={s.ai.enabledChannels.join(", ")}
-                            placeholder="Channel IDs..."
-                            onChange={(v) => {
-                                s.ai.enabledChannels = parseCsvList(v);
-                            }}
-                        />
-                        <FieldInput
-                            label="Free-Will Channels (Always Reply)"
-                            value={s.ai.freeWillChannels.join(", ")}
-                            placeholder="Channel IDs..."
-                            onChange={(v) => {
-                                s.ai.freeWillChannels = parseCsvList(v);
-                            }}
-                        />
-                        <FieldInput
-                            label="Enabled Servers (Mention)"
-                            value={s.ai.enabledServers.join(", ")}
-                            placeholder="Guild IDs..."
-                            onChange={(v) => {
-                                s.ai.enabledServers = parseCsvList(v);
-                            }}
-                        />
-                        <FieldInput
-                            label="DM User IDs"
-                            value={s.ai.dmUsers.join(", ")}
-                            placeholder="User IDs..."
-                            onChange={(v) => {
-                                s.ai.dmUsers = parseCsvList(v);
-                            }}
-                        />
-                        <FieldInput
-                            label="Blocked User IDs"
-                            value={s.ai.blockedUsers.join(", ")}
-                            placeholder="User IDs..."
-                            onChange={(v) => {
-                                s.ai.blockedUsers = parseCsvList(v);
-                            }}
-                        />
-                        <FieldInput
-                            label="Nvidia SD3 API Key (/chrolo-img)"
-                            value={s.ai.nvidiaApiKey}
-                            placeholder="nvapi-..."
-                            onChange={(v) => {
-                                s.ai.nvidiaApiKey = v;
-                            }}
-                        />
-                        <ActionButton
-                            title="Clear AI Chat History"
-                            color={COLORS.danger}
-                            onPress={() => {
-                                s.ai.history = {};
-                                showToast("AI conversation history cleared");
-                            }}
-                        />
                     </SectionCard>
                 </>
             )}

@@ -1,7 +1,7 @@
 import { logger } from "@vendetta";
 import { showToast } from "@vendetta/ui/toasts";
 import { AiModelEndpoint, AiProviderId, getStorage } from "../lib/storage";
-import { getCurrentUserId, getGuildStore, getRestAPI, sendChannelMessage, sendTyping } from "../lib/discord";
+import { getChannelStore, getCurrentUserId, getGuildStore, getRestAPI, sendChannelMessage, sendTyping } from "../lib/discord";
 
 const IGNORED_TYPES = new Set([1, 2, 3, 4, 5, 6]);
 
@@ -1035,7 +1035,12 @@ export async function testAiTier(tier: "fast" | "deep"): Promise<string> {
 }
 
 export async function generateNvidiaImage(prompt: string, channelId: string): Promise<void> {
-    const apiKey = getStorage().ai.nvidiaApiKey?.trim();
+    const cleanPrompt = prompt.trim();
+    const cleanChannelId = channelId.trim();
+    if (!cleanPrompt) throw new Error("Enter an image prompt first.");
+    if (!cleanChannelId) throw new Error("Select or enter a target Channel ID first.");
+
+    const apiKey = resolveKeyForProvider("fast", "nvidia", getStorage().ai.nvidiaApiKey);
     if (!apiKey) {
         throw new Error("Nvidia AI API key is not configured in Chrolo AI settings.");
     }
@@ -1048,7 +1053,7 @@ export async function generateNvidiaImage(prompt: string, channelId: string): Pr
             "Content-Type": "application/json",
         },
         body: JSON.stringify({
-            prompt,
+            prompt: cleanPrompt,
             cfg_scale: 5,
             aspect_ratio: "16:9",
             seed: 0,
@@ -1076,7 +1081,7 @@ export async function generateNvidiaImage(prompt: string, channelId: string): Pr
     formData.append(
         "payload_json",
         JSON.stringify({
-            content: `Prompt: \`${prompt}\``,
+            content: `Prompt: \`${cleanPrompt}\``,
             attachments: [{ id: 0, filename: "generated.png" }],
         })
     );
@@ -1087,10 +1092,35 @@ export async function generateNvidiaImage(prompt: string, channelId: string): Pr
     } as any);
 
     await RestAPI.post({
-        url: `/channels/${channelId}/messages`,
+        url: `/channels/${cleanChannelId}/messages`,
         body: formData,
         headers: { "Content-Type": "multipart/form-data" },
     });
+}
+
+export async function sendAiPromptToChannel(prompt: string, channelId: string): Promise<string> {
+    const cleanPrompt = prompt.trim();
+    const cleanChannelId = channelId.trim();
+    if (!cleanPrompt) throw new Error("Enter a prompt/message first.");
+    if (!cleanChannelId) throw new Error("Select or enter a target Channel ID first.");
+
+    const ch = getChannelStore()?.getChannel?.(cleanChannelId);
+    const guildName = ch?.guild_id ? getGuildStore()?.getGuild?.(ch.guild_id)?.name : undefined;
+    const locationLabel = guildName
+        ? `${guildName} / #${ch?.name || cleanChannelId}`
+        : ch?.name
+          ? `#${ch.name}`
+          : cleanChannelId;
+
+    await sendTyping(cleanChannelId);
+    const reply = await generateAiReply(`channel:${cleanChannelId}`, cleanPrompt, {
+        locationLabel,
+    });
+    const chunks = splitMessageChunks(reply);
+    for (const chunk of chunks) {
+        await sendChannelMessage(cleanChannelId, chunk);
+    }
+    return reply;
 }
 
 function splitMessageChunks(text: string, maxLen = 1950): string[] {

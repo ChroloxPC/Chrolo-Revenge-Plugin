@@ -188,3 +188,91 @@ export async function sendTyping(channelId: string): Promise<void> {
 export function delay(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+export interface DetectedChannel {
+    id: string;
+    name: string;
+    type: number;
+    position: number;
+}
+
+export interface DetectedGuild {
+    id: string;
+    name: string;
+    channels: DetectedChannel[];
+}
+
+export function getDetectedGuilds(): DetectedGuild[] {
+    const gs = getGuildStore();
+    const gcs = getGuildChannelStore();
+    const cs = getChannelStore();
+
+    const guildMap = new Map<string, any>();
+    const rawGuilds = gs?.getGuilds?.();
+    if (rawGuilds) {
+        const vals = rawGuilds instanceof Map ? Array.from(rawGuilds.values()) : Object.values(rawGuilds);
+        for (const g of vals as any[]) {
+            if (g?.id) guildMap.set(String(g.id), g);
+        }
+    }
+    if (guildMap.size === 0 && typeof gs?.getGuildIds === "function") {
+        for (const gid of gs.getGuildIds() || []) {
+            const g = gs?.getGuild?.(gid);
+            if (g?.id) guildMap.set(String(g.id), g);
+        }
+    }
+
+    const out: DetectedGuild[] = [];
+    for (const [guildId, g] of guildMap.entries()) {
+        const rawList: any[] = [];
+        const mutable = cs?.getMutableGuildChannelsForGuild?.(guildId);
+        if (mutable && typeof mutable === "object") {
+            const vals = mutable instanceof Map ? Array.from(mutable.values()) : Object.values(mutable);
+            rawList.push(...vals);
+        } else {
+            const grouped = gcs?.getChannels?.(guildId);
+            if (grouped && typeof grouped === "object") {
+                for (const key of Object.keys(grouped)) {
+                    const arr = grouped[key];
+                    if (!Array.isArray(arr)) continue;
+                    for (const item of arr) {
+                        rawList.push(item?.channel ?? item);
+                    }
+                }
+            }
+        }
+
+        const seenCh = new Map<string, DetectedChannel>();
+        for (const ch of rawList) {
+            if (!ch?.id) continue;
+            const typeNum = Number(ch.type ?? 0);
+            // Keep standard text / announcement channels (0 = GUILD_TEXT, 5 = GUILD_ANNOUNCEMENT)
+            if (typeNum !== 0 && typeNum !== 5) continue;
+            const id = String(ch.id);
+            if (!seenCh.has(id)) {
+                seenCh.set(id, {
+                    id,
+                    name: String(ch.name || id),
+                    type: typeNum,
+                    position: Number(ch.position ?? 0),
+                });
+            }
+        }
+
+        const channels = Array.from(seenCh.values()).sort((a, b) => {
+            const aExact = a.name.toLowerCase() === "general" ? 0 : a.name.toLowerCase().includes("general") ? 1 : 2;
+            const bExact = b.name.toLowerCase() === "general" ? 0 : b.name.toLowerCase().includes("general") ? 1 : 2;
+            if (aExact !== bExact) return aExact - bExact;
+            if (a.position !== b.position) return a.position - b.position;
+            return a.name.localeCompare(b.name);
+        });
+
+        out.push({
+            id: guildId,
+            name: String(g.name || `Server ${guildId}`),
+            channels,
+        });
+    }
+
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+}

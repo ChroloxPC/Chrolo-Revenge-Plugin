@@ -147,6 +147,82 @@ async function sendTyping(channelId) {
 }
 function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function getDetectedGuilds() {
+    const gs = getGuildStore();
+    const gcs = getGuildChannelStore();
+    const cs = getChannelStore();
+    const guildMap = new Map();
+    const rawGuilds = gs?.getGuilds?.();
+    if (rawGuilds) {
+        const vals = rawGuilds instanceof Map ? Array.from(rawGuilds.values()) : Object.values(rawGuilds);
+        for (const g of vals) {
+            if (g?.id)
+                guildMap.set(String(g.id), g);
+        }
+    }
+    if (guildMap.size === 0 && typeof gs?.getGuildIds === "function") {
+        for (const gid of gs.getGuildIds() || []) {
+            const g = gs?.getGuild?.(gid);
+            if (g?.id)
+                guildMap.set(String(g.id), g);
+        }
+    }
+    const out = [];
+    for (const [guildId, g] of guildMap.entries()) {
+        const rawList = [];
+        const mutable = cs?.getMutableGuildChannelsForGuild?.(guildId);
+        if (mutable && typeof mutable === "object") {
+            const vals = mutable instanceof Map ? Array.from(mutable.values()) : Object.values(mutable);
+            rawList.push(...vals);
+        }
+        else {
+            const grouped = gcs?.getChannels?.(guildId);
+            if (grouped && typeof grouped === "object") {
+                for (const key of Object.keys(grouped)) {
+                    const arr = grouped[key];
+                    if (!Array.isArray(arr))
+                        continue;
+                    for (const item of arr) {
+                        rawList.push(item?.channel ?? item);
+                    }
+                }
+            }
+        }
+        const seenCh = new Map();
+        for (const ch of rawList) {
+            if (!ch?.id)
+                continue;
+            const typeNum = Number(ch.type ?? 0);
+            // Keep standard text / announcement channels (0 = GUILD_TEXT, 5 = GUILD_ANNOUNCEMENT)
+            if (typeNum !== 0 && typeNum !== 5)
+                continue;
+            const id = String(ch.id);
+            if (!seenCh.has(id)) {
+                seenCh.set(id, {
+                    id,
+                    name: String(ch.name || id),
+                    type: typeNum,
+                    position: Number(ch.position ?? 0),
+                });
+            }
+        }
+        const channels = Array.from(seenCh.values()).sort((a, b) => {
+            const aExact = a.name.toLowerCase() === "general" ? 0 : a.name.toLowerCase().includes("general") ? 1 : 2;
+            const bExact = b.name.toLowerCase() === "general" ? 0 : b.name.toLowerCase().includes("general") ? 1 : 2;
+            if (aExact !== bExact)
+                return aExact - bExact;
+            if (a.position !== b.position)
+                return a.position - b.position;
+            return a.name.localeCompare(b.name);
+        });
+        out.push({
+            id: guildId,
+            name: String(g.name || `Server ${guildId}`),
+            channels,
+        });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
 }const DEFAULT_AI = {
     global: false,
     dmMode: "off",
@@ -1423,7 +1499,13 @@ async function testAiTier(tier) {
     throw new Error(lines.join(" | ") || `All ${tier} models failed.`);
 }
 async function generateNvidiaImage(prompt, channelId) {
-    const apiKey = getStorage().ai.nvidiaApiKey?.trim();
+    const cleanPrompt = prompt.trim();
+    const cleanChannelId = channelId.trim();
+    if (!cleanPrompt)
+        throw new Error("Enter an image prompt first.");
+    if (!cleanChannelId)
+        throw new Error("Select or enter a target Channel ID first.");
+    const apiKey = resolveKeyForProvider("fast", "nvidia", getStorage().ai.nvidiaApiKey);
     if (!apiKey) {
         throw new Error("Nvidia AI API key is not configured in Chrolo AI settings.");
     }
@@ -1435,7 +1517,7 @@ async function generateNvidiaImage(prompt, channelId) {
             "Content-Type": "application/json",
         },
         body: JSON.stringify({
-            prompt,
+            prompt: cleanPrompt,
             cfg_scale: 5,
             aspect_ratio: "16:9",
             seed: 0,
@@ -1457,7 +1539,7 @@ async function generateNvidiaImage(prompt, channelId) {
     }
     const formData = new FormData();
     formData.append("payload_json", JSON.stringify({
-        content: `Prompt: \`${prompt}\``,
+        content: `Prompt: \`${cleanPrompt}\``,
         attachments: [{ id: 0, filename: "generated.png" }],
     }));
     formData.append("files[0]", {
@@ -1466,10 +1548,34 @@ async function generateNvidiaImage(prompt, channelId) {
         type: "image/png",
     });
     await RestAPI.post({
-        url: `/channels/${channelId}/messages`,
+        url: `/channels/${cleanChannelId}/messages`,
         body: formData,
         headers: { "Content-Type": "multipart/form-data" },
     });
+}
+async function sendAiPromptToChannel(prompt, channelId) {
+    const cleanPrompt = prompt.trim();
+    const cleanChannelId = channelId.trim();
+    if (!cleanPrompt)
+        throw new Error("Enter a prompt/message first.");
+    if (!cleanChannelId)
+        throw new Error("Select or enter a target Channel ID first.");
+    const ch = getChannelStore()?.getChannel?.(cleanChannelId);
+    const guildName = ch?.guild_id ? getGuildStore()?.getGuild?.(ch.guild_id)?.name : undefined;
+    const locationLabel = guildName
+        ? `${guildName} / #${ch?.name || cleanChannelId}`
+        : ch?.name
+            ? `#${ch.name}`
+            : cleanChannelId;
+    await sendTyping(cleanChannelId);
+    const reply = await generateAiReply(`channel:${cleanChannelId}`, cleanPrompt, {
+        locationLabel,
+    });
+    const chunks = splitMessageChunks(reply);
+    for (const chunk of chunks) {
+        await sendChannelMessage(cleanChannelId, chunk);
+    }
+    return reply;
 }
 function splitMessageChunks(text, maxLen = 1950) {
     if (text.length <= maxLen)
@@ -3703,6 +3809,171 @@ function ConnectedModelsPanel({ tier, models, onAddCurrent, onClearAll, onToggle
             models.length > 4 && (common.React.createElement(TouchableOpacity, { onPress: () => setExpanded(!expanded), style: { alignItems: "center", paddingVertical: 4 } },
                 common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 12, fontWeight: "600" } }, expanded ? "Show Fewer ▲" : `Show All ${models.length} Connected Models ▼`)))))));
 }
+function ServerTargetAndImagePanel({ onAddChannelAlways, onAddChannelMention, onAddServerMention, }) {
+    const [guilds, setGuilds] = common.React.useState([]);
+    const [scanned, setScanned] = common.React.useState(false);
+    const [filter, setFilter] = common.React.useState("");
+    const [selectedGuildId, setSelectedGuildId] = common.React.useState("");
+    const [selectedChannelId, setSelectedChannelId] = common.React.useState("");
+    const [targetChannelId, setTargetChannelId] = common.React.useState("");
+    const [prompt, setPrompt] = common.React.useState("");
+    const [busy, setBusy] = common.React.useState(null);
+    const [status, setStatus] = common.React.useState("");
+    const detect = () => {
+        const list = getDetectedGuilds();
+        setGuilds(list);
+        setScanned(true);
+        if (list.length === 0) {
+            setStatus("No joined servers found in Discord cache yet. Open a server first, then tap Detect.");
+            toasts.showToast("No servers detected");
+            return;
+        }
+        const keepGuild = list.find((g) => g.id === selectedGuildId) || list[0];
+        setSelectedGuildId(keepGuild.id);
+        const preferredCh = keepGuild.channels.find((c) => c.id === selectedChannelId) || keepGuild.channels[0];
+        if (preferredCh) {
+            setSelectedChannelId(preferredCh.id);
+            setTargetChannelId(preferredCh.id);
+        }
+        toasts.showToast(`Detected ${list.length} servers`);
+    };
+    const selectedGuild = guilds.find((g) => g.id === selectedGuildId) || null;
+    const selectedChannel = selectedGuild?.channels.find((c) => c.id === selectedChannelId) || selectedGuild?.channels[0] || null;
+    const filteredGuilds = guilds.filter((g) => !filter.trim() || g.name.toLowerCase().includes(filter.trim().toLowerCase()));
+    const pickGuild = (g) => {
+        setSelectedGuildId(g.id);
+        const defaultCh = g.channels[0]; // general is sorted first
+        const nextId = defaultCh?.id || "";
+        setSelectedChannelId(nextId);
+        if (nextId)
+            setTargetChannelId(nextId);
+    };
+    const pickChannel = (chId) => {
+        setSelectedChannelId(chId);
+        setTargetChannelId(chId);
+    };
+    const activeTargetId = targetChannelId.trim() || selectedChannel?.id || "";
+    const handleSendAi = () => {
+        if (!prompt.trim() || !activeTargetId) {
+            toasts.showToast("Enter a message/prompt and target Channel ID");
+            return;
+        }
+        setBusy("ai");
+        setStatus(`Sending AI message to ${selectedChannel ? `#${selectedChannel.name}` : activeTargetId}...`);
+        sendAiPromptToChannel(prompt, activeTargetId)
+            .then((reply) => {
+            setBusy(null);
+            setStatus(`Sent AI reply: ${reply.slice(0, 120)}`);
+            toasts.showToast("AI message sent");
+        })
+            .catch((e) => {
+            setBusy(null);
+            const msg = `Send AI failed: ${e?.message || e}`;
+            setStatus(msg);
+            toasts.showToast(msg);
+        });
+    };
+    const handleSendImage = () => {
+        if (!prompt.trim() || !activeTargetId) {
+            toasts.showToast("Enter an image prompt and target Channel ID");
+            return;
+        }
+        setBusy("img");
+        setStatus(`Generating SD3 image for ${selectedChannel ? `#${selectedChannel.name}` : activeTargetId}...`);
+        generateNvidiaImage(prompt, activeTargetId)
+            .then(() => {
+            setBusy(null);
+            setStatus(`Image generated & sent to ${activeTargetId}`);
+            toasts.showToast("Image sent!");
+        })
+            .catch((e) => {
+            setBusy(null);
+            const msg = `Image failed: ${e?.message || e}`;
+            setStatus(msg);
+            toasts.showToast(msg);
+        });
+    };
+    return (common.React.createElement(View, { style: {
+            backgroundColor: "rgba(88,101,242,0.08)",
+            borderWidth: 1,
+            borderColor: "rgba(88,101,242,0.28)",
+            borderRadius: 12,
+            padding: 10,
+            marginVertical: 10,
+        } },
+        common.React.createElement(Text, { style: { color: COLORS.text, fontSize: 13, fontWeight: "700", marginBottom: 4 } }, "Server Detector, Direct AI Send & Image Target"),
+        common.React.createElement(Text, { style: { color: COLORS.muted, fontSize: 11, marginBottom: 8 } }, "Detect servers, auto-pick #general, add to AI auto-reply, or send AI text / Nvidia SD3 images directly."),
+        common.React.createElement(ActionButton, { title: scanned ? `Refresh Detected Servers (${guilds.length})` : "Detect Servers & Channels", color: "#6366F1", onPress: detect }),
+        guilds.length > 0 && (common.React.createElement(View, { style: { marginTop: 8 } },
+            guilds.length > 6 && (common.React.createElement(FieldInput, { label: "Filter Servers", value: filter, placeholder: "Type server name...", onChange: setFilter })),
+            common.React.createElement(ChipRow, { label: `Select Server (${filteredGuilds.length})`, options: filteredGuilds.slice(0, 20).map((g) => ({ value: g.id, label: g.name })), selected: selectedGuild?.id, onSelect: (gid) => {
+                    const found = guilds.find((g) => g.id === gid);
+                    if (found)
+                        pickGuild(found);
+                } }),
+            selectedGuild && selectedGuild.channels.length > 0 && (common.React.createElement(ChipRow, { label: `Text Channels in ${selectedGuild.name} (#general first)`, options: selectedGuild.channels.slice(0, 20).map((c) => ({
+                    value: c.id,
+                    label: `#${c.name}`,
+                })), selected: selectedChannel?.id, onSelect: pickChannel })),
+            selectedGuild && (common.React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 10 } },
+                selectedChannel && (common.React.createElement(common.React.Fragment, null,
+                    common.React.createElement(TouchableOpacity, { onPress: () => onAddChannelAlways(selectedChannel.id, `#${selectedChannel.name}`), style: {
+                            paddingHorizontal: 10,
+                            paddingVertical: 7,
+                            borderRadius: 8,
+                            backgroundColor: "rgba(35,165,90,0.25)",
+                            borderWidth: 1,
+                            borderColor: COLORS.green,
+                        } },
+                        common.React.createElement(Text, { style: { color: "#86EFAC", fontSize: 11, fontWeight: "700" } }, `+ Add #${selectedChannel.name} (Always Reply)`)),
+                    common.React.createElement(TouchableOpacity, { onPress: () => onAddChannelMention(selectedChannel.id, `#${selectedChannel.name}`), style: {
+                            paddingHorizontal: 10,
+                            paddingVertical: 7,
+                            borderRadius: 8,
+                            backgroundColor: "rgba(88,101,242,0.24)",
+                            borderWidth: 1,
+                            borderColor: COLORS.accent,
+                        } },
+                        common.React.createElement(Text, { style: { color: "#C7D2FE", fontSize: 11, fontWeight: "700" } }, `+ Add #${selectedChannel.name} (Mention)`)))),
+                common.React.createElement(TouchableOpacity, { onPress: () => onAddServerMention(selectedGuild.id, selectedGuild.name), style: {
+                        paddingHorizontal: 10,
+                        paddingVertical: 7,
+                        borderRadius: 8,
+                        backgroundColor: "rgba(168,85,247,0.24)",
+                        borderWidth: 1,
+                        borderColor: "#A855F7",
+                    } },
+                    common.React.createElement(Text, { style: { color: "#E9D5FF", fontSize: 11, fontWeight: "700" } }, `+ Add Server "${selectedGuild.name}" (Mention)`)))))),
+        common.React.createElement(View, { style: { marginTop: 6 } },
+            common.React.createElement(FieldInput, { label: "Target Channel / DM ID (AI Send & Image Gen)", value: targetChannelId, placeholder: "Pick a server channel above or paste Channel ID...", onChange: setTargetChannelId }),
+            activeTargetId ? (common.React.createElement(View, { style: { flexDirection: "row", flexWrap: "wrap", gap: 6, marginBottom: 8 } },
+                common.React.createElement(TouchableOpacity, { onPress: () => onAddChannelAlways(activeTargetId, activeTargetId), style: {
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 8,
+                        backgroundColor: "rgba(35,165,90,0.2)",
+                        borderWidth: 1,
+                        borderColor: "rgba(35,165,90,0.6)",
+                    } },
+                    common.React.createElement(Text, { style: { color: "#86EFAC", fontSize: 11, fontWeight: "700" } }, "+ Add Target ID \u2192 Always Reply")),
+                common.React.createElement(TouchableOpacity, { onPress: () => onAddChannelMention(activeTargetId, activeTargetId), style: {
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 8,
+                        backgroundColor: "rgba(88,101,242,0.2)",
+                        borderWidth: 1,
+                        borderColor: "rgba(88,101,242,0.6)",
+                    } },
+                    common.React.createElement(Text, { style: { color: "#C7D2FE", fontSize: 11, fontWeight: "700" } }, "+ Target ID \u2192 Mention Reply")))) : null,
+            common.React.createElement(FieldInput, { label: "AI Message or Image Prompt", value: prompt, placeholder: "Ask AI to say something or describe an image to send...", multiline: true, onChange: setPrompt }),
+            common.React.createElement(View, { style: { flexDirection: "row", gap: 8 } },
+                common.React.createElement(View, { style: { flex: 1 } },
+                    common.React.createElement(ActionButton, { title: busy === "ai" ? "Sending AI..." : "Send AI Message", color: "#8B5CF6", onPress: handleSendAi })),
+                common.React.createElement(View, { style: { flex: 1 } },
+                    common.React.createElement(ActionButton, { title: busy === "img" ? "Generating..." : "Generate Image", color: "#EC4899", onPress: handleSendImage }))),
+            status ? (common.React.createElement(View, { style: { marginTop: 8 } },
+                common.React.createElement(components.Codeblock, null, status))) : null)));
+}
 function Settings() {
     const s = storage.useProxy(getStorage());
     const [tab, setTab] = common.React.useState("general");
@@ -4277,7 +4548,7 @@ function Settings() {
                     common.React.createElement(FieldInput, { label: "Batch Window (seconds)", value: String(s.ai.batchWindowSec || 4), keyboardType: "numeric", onChange: (v) => {
                             s.ai.batchWindowSec = parseInt(v, 10) || 4;
                         } })))),
-            common.React.createElement(SectionCard, { title: "Where AI Replies (DMs & Servers)", subtitle: "Configure Direct Messages, Group DMs, and Servers separately.", accent: "#A855F7" },
+            common.React.createElement(SectionCard, { title: "Where AI Replies, Targeting & Image Gen", subtitle: "Configure DM/Server reply modes, detect servers (#general), target channels, and send AI messages or SD3 images.", accent: "#A855F7" },
                 common.React.createElement(ChipRow, { label: "Direct Messages (DMs)", options: [
                         { value: "off", label: "Off" },
                         { value: "all", label: "All DMs" },
@@ -4310,7 +4581,55 @@ function Settings() {
                         s.ai.global = false;
                         forceUpdate();
                         toasts.showToast("Legacy Global AI disabled");
-                    } }))),
+                    } })),
+                common.React.createElement(ServerTargetAndImagePanel, { onAddChannelAlways: (channelId, label) => {
+                        if (!s.ai.freeWillChannels.includes(channelId)) {
+                            s.ai.freeWillChannels = [...s.ai.freeWillChannels, channelId];
+                            forceUpdate();
+                            toasts.showToast(`Added ${label} to Always Reply`);
+                        }
+                        else {
+                            toasts.showToast(`${label} already in Always Reply`);
+                        }
+                    }, onAddChannelMention: (channelId, label) => {
+                        if (!s.ai.enabledChannels.includes(channelId)) {
+                            s.ai.enabledChannels = [...s.ai.enabledChannels, channelId];
+                        }
+                        s.ai.serverMode = "selected";
+                        s.ai.global = false;
+                        forceUpdate();
+                        toasts.showToast(`Added ${label} to Mention Reply`);
+                    }, onAddServerMention: (guildId, label) => {
+                        if (!s.ai.enabledServers.includes(guildId)) {
+                            s.ai.enabledServers = [...s.ai.enabledServers, guildId];
+                        }
+                        s.ai.serverMode = "selected";
+                        s.ai.global = false;
+                        forceUpdate();
+                        toasts.showToast(`Added ${label} to Mention Servers`);
+                    } }),
+                common.React.createElement(FieldInput, { label: "Nvidia SD3 API Key (/chrolo-img & Generate Image)", value: s.ai.nvidiaApiKey, placeholder: "nvapi-...", onChange: (v) => {
+                        s.ai.nvidiaApiKey = v;
+                    } }),
+                common.React.createElement(FieldInput, { label: "Free-Will Channels (Always Reply)", value: s.ai.freeWillChannels.join(", "), placeholder: "Channel IDs...", onChange: (v) => {
+                        s.ai.freeWillChannels = parseCsvList(v);
+                    } }),
+                common.React.createElement(FieldInput, { label: "Enabled Channels (Mention)", value: s.ai.enabledChannels.join(", "), placeholder: "Channel IDs...", onChange: (v) => {
+                        s.ai.enabledChannels = parseCsvList(v);
+                    } }),
+                common.React.createElement(FieldInput, { label: "Enabled Servers (Mention)", value: s.ai.enabledServers.join(", "), placeholder: "Guild IDs...", onChange: (v) => {
+                        s.ai.enabledServers = parseCsvList(v);
+                    } }),
+                common.React.createElement(FieldInput, { label: "DM User IDs", value: s.ai.dmUsers.join(", "), placeholder: "User IDs...", onChange: (v) => {
+                        s.ai.dmUsers = parseCsvList(v);
+                    } }),
+                common.React.createElement(FieldInput, { label: "Blocked User IDs", value: s.ai.blockedUsers.join(", "), placeholder: "User IDs...", onChange: (v) => {
+                        s.ai.blockedUsers = parseCsvList(v);
+                    } }),
+                common.React.createElement(ActionButton, { title: "Clear AI Chat History", color: COLORS.danger, onPress: () => {
+                        s.ai.history = {};
+                        toasts.showToast("AI conversation history cleared");
+                    } })),
             common.React.createElement(SectionCard, { title: "AI Persona & Behavior", accent: "#A855F7" },
                 common.React.createElement(ToggleRow, { label: "Disable Reply Ping", subLabel: "Send AI responses without replying/pinging the user.", value: s.ai.disablePing, onValueChange: (v) => {
                         s.ai.disablePing = v;
@@ -4331,30 +4650,7 @@ function Settings() {
                         } }),
                     common.React.createElement(FieldInput, { label: "Max History Messages Per User", value: String(s.ai.maxHistory || 10), keyboardType: "numeric", onChange: (v) => {
                             s.ai.maxHistory = parseInt(v, 10) || 10;
-                        } }))),
-            common.React.createElement(SectionCard, { title: "Targeting & Image Gen" },
-                common.React.createElement(FieldInput, { label: "Enabled Channels (Mention)", value: s.ai.enabledChannels.join(", "), placeholder: "Channel IDs...", onChange: (v) => {
-                        s.ai.enabledChannels = parseCsvList(v);
-                    } }),
-                common.React.createElement(FieldInput, { label: "Free-Will Channels (Always Reply)", value: s.ai.freeWillChannels.join(", "), placeholder: "Channel IDs...", onChange: (v) => {
-                        s.ai.freeWillChannels = parseCsvList(v);
-                    } }),
-                common.React.createElement(FieldInput, { label: "Enabled Servers (Mention)", value: s.ai.enabledServers.join(", "), placeholder: "Guild IDs...", onChange: (v) => {
-                        s.ai.enabledServers = parseCsvList(v);
-                    } }),
-                common.React.createElement(FieldInput, { label: "DM User IDs", value: s.ai.dmUsers.join(", "), placeholder: "User IDs...", onChange: (v) => {
-                        s.ai.dmUsers = parseCsvList(v);
-                    } }),
-                common.React.createElement(FieldInput, { label: "Blocked User IDs", value: s.ai.blockedUsers.join(", "), placeholder: "User IDs...", onChange: (v) => {
-                        s.ai.blockedUsers = parseCsvList(v);
-                    } }),
-                common.React.createElement(FieldInput, { label: "Nvidia SD3 API Key (/chrolo-img)", value: s.ai.nvidiaApiKey, placeholder: "nvapi-...", onChange: (v) => {
-                        s.ai.nvidiaApiKey = v;
-                    } }),
-                common.React.createElement(ActionButton, { title: "Clear AI Chat History", color: COLORS.danger, onPress: () => {
-                        s.ai.history = {};
-                        toasts.showToast("AI conversation history cleared");
-                    } })))),
+                        } }))))),
         tab === "tools" && (common.React.createElement(common.React.Fragment, null,
             common.React.createElement(SectionCard, { title: "Discord Quest Auto-Completer", subtitle: `Status: ${questRunner.running ? "Running..." : "Idle"} • Supports Video, Mobile Video, Desktop/Xbox/PS Play, Activity & Achievements`, accent: COLORS.green },
                 common.React.createElement(ActionButton, { title: questRunner.running ? "Quest Runner Active..." : "Start Active Quests", color: COLORS.green, onPress: () => {
