@@ -1350,6 +1350,9 @@ function matchesBannedWord(text: string, word: string): boolean {
 }
 
 export async function handleAiMessage(message: any, channel: any): Promise<void> {
+    const cfg = getStorage().ai;
+    if (cfg.enabled === false) return;
+
     const selfId = getCurrentUserId();
     if (!selfId || !message?.author || message.author.bot || message.author.id === selfId) return;
     if (IGNORED_TYPES.has(message.type)) return;
@@ -1363,7 +1366,6 @@ export async function handleAiMessage(message: any, channel: any): Promise<void>
     const content: string = (message.content || "").trim();
     if (!content && imageUrls.length === 0) return;
 
-    const cfg = getStorage().ai;
     const authorId: string = message.author.id;
     const channelId: string = message.channel_id;
     const guildId: string | undefined = message.guild_id ?? channel?.guild_id;

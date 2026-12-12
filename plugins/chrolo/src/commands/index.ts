@@ -32,7 +32,7 @@ export function registerChroloCommands(): Array<() => void> {
                 const s = getStorage();
                 const lines = [
                     "**Chrolo (Revenge Edition)**",
-                    `Master: \`${s.masterEnabled ? "ON" : "OFF"}\` | AFK: \`${s.afk.isOn ? "ON" : "OFF"}\` | RPC: \`${s.rpc.enabled ? "ON" : "OFF"}\` | AI DM: \`${s.ai.dmMode}\` | AI SRV: \`${s.ai.serverMode}\``,
+                    `Master: \`${s.masterEnabled ? "ON" : "OFF"}\` | AFK: \`${s.afk.isOn ? "ON" : "OFF"}\` | RPC: \`${s.rpc.enabled ? "ON" : "OFF"}\` | AI: \`${s.ai.enabled === false ? "OFF" : "ON"}\` (DM: \`${s.ai.dmMode}\`, SRV: \`${s.ai.serverMode}\`)`,
                     "",
                     "**Slash Commands:**",
                     "`/chrolo-calc` `/chrolo-currency` `/chrolo-ip` `/chrolo-ai` `/chrolo-img`",
@@ -168,6 +168,10 @@ export function registerChroloCommands(): Array<() => void> {
                 const resetHist = Boolean(getArg<boolean>(args, "reset_history"));
                 const pub = Boolean(getArg<boolean>(args, "send"));
                 const s = getStorage();
+                if (s.ai.enabled === false) {
+                    sendEphemeral(ctx.channel.id, "AI section is currently turned **OFF**. Re-enable it in Plugin Settings -> AI Studio.");
+                    return;
+                }
                 const selfId = getCurrentUserId() || "self";
 
                 if (resetHist) {
@@ -221,6 +225,10 @@ export function registerChroloCommands(): Array<() => void> {
             description: "Generate an image with Nvidia SD3 Medium",
             options: [{ name: "prompt", description: "Image generation prompt", type: 3, required: true }],
             execute: async (args, ctx) => {
+                if (getStorage().ai.enabled === false) {
+                    sendEphemeral(ctx.channel.id, "AI section is currently turned **OFF**. Re-enable it in Plugin Settings -> AI Studio.");
+                    return;
+                }
                 const prompt = getArg<string>(args, "prompt") || "";
                 sendEphemeral(ctx.channel.id, `Generating image for: \`${prompt}\`...`);
                 try {

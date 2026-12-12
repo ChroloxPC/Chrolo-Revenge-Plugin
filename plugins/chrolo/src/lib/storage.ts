@@ -67,6 +67,7 @@ export interface AiModelEndpoint {
 export type AiMultiStrategy = "fallback" | "round_robin";
 
 export interface ChroloAiConfig {
+    enabled: boolean;
     global: boolean;
     dmMode: AiDmMode;
     groupDmMode: AiGroupMode;
@@ -185,6 +186,7 @@ export interface ChroloStorage {
 }
 
 const DEFAULT_AI: ChroloAiConfig = {
+    enabled: true,
     global: false,
     dmMode: "off",
     groupDmMode: "off",

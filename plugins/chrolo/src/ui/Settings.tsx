@@ -16,7 +16,7 @@ import {
 import { questRunner } from "../modules/quests";
 import { serverCloner } from "../modules/cloner";
 import { syncSchedulers } from "../modules/automation";
-import { AI_PROVIDERS, discoverModels, generateNvidiaImage, pickPreferredModel, sendAiPromptToChannel, testAiTier, testModelEntry } from "../modules/ai";
+import { AI_PROVIDERS, clearAiBatches, discoverModels, generateNvidiaImage, pickPreferredModel, sendAiPromptToChannel, testAiTier, testModelEntry } from "../modules/ai";
 import { DetectedGuild, getDetectedGuilds } from "../lib/discord";
 
 const { ScrollView, View, Text, TouchableOpacity, TextInput, Image, Animated, Easing } = ReactNative;
@@ -32,36 +32,35 @@ const TABS: Array<{ key: TabKey; label: string; icon: string }> = [
 ];
 
 const COLORS = {
-    cardBg: "rgba(30, 31, 38, 0.75)",
+    cardBg: "#1E1F26",
     cardBgSolid: "#1E1F26",
-    cardBorder: "rgba(255, 255, 255, 0.08)",
-    cardBorderGlow: "rgba(88, 101, 242, 0.25)",
-    inputBg: "rgba(20, 21, 26, 0.85)",
-    inputBorder: "rgba(255, 255, 255, 0.12)",
+    cardBorder: "#2E303B",
+    cardBorderGlow: "#39406E",
+    inputBg: "#14151A",
+    inputBorder: "#383A47",
     accent: "#5865F2",
-    accentSoft: "rgba(88, 101, 242, 0.18)",
-    accentGlow: "rgba(88, 101, 242, 0.4)",
+    accentSoft: "#262B52",
+    accentGlow: "#5865F2",
     green: "#23A55A",
-    greenGlow: "rgba(35, 165, 90, 0.35)",
+    greenGlow: "#23A55A",
     danger: "#DA373C",
-    dangerGlow: "rgba(218, 55, 60, 0.35)",
+    dangerGlow: "#DA373C",
     amber: "#F0B232",
-    amberGlow: "rgba(240, 178, 50, 0.35)",
+    amberGlow: "#F0B232",
     cyan: "#06B6D4",
-    cyanGlow: "rgba(6, 182, 212, 0.35)",
+    cyanGlow: "#06B6D4",
     purple: "#A855F7",
-    purpleGlow: "rgba(168, 85, 247, 0.35)",
+    purpleGlow: "#A855F7",
     pink: "#EC4899",
-    pinkGlow: "rgba(236, 72, 153, 0.35)",
+    pinkGlow: "#EC4899",
     text: "#F2F3F5",
     muted: "#949BA4",
-    overlay: "rgba(0, 0, 0, 0.3)",
+    overlay: "#111217",
 };
 
 function GlassCard({
     title,
     accent = COLORS.accent,
-    accentGlow = COLORS.accentGlow,
     subtitle,
     children,
 }: {
@@ -93,15 +92,10 @@ function GlassCard({
             <View
                 style={{
                     backgroundColor: COLORS.cardBg,
-                    borderRadius: 16,
+                    borderRadius: 14,
                     borderWidth: 1,
                     borderColor: COLORS.cardBorder,
                     padding: 16,
-                    shadowColor: accentGlow,
-                    shadowOffset: { width: 0, height: 4 },
-                    shadowOpacity: 0.3,
-                    shadowRadius: 12,
-                    elevation: 8,
                 }}
             >
                 <View style={{ flexDirection: "row", alignItems: "center", marginBottom: subtitle ? 6 : 12 }}>
@@ -112,10 +106,6 @@ function GlassCard({
                             borderRadius: 2,
                             backgroundColor: accent,
                             marginRight: 10,
-                            shadowColor: accent,
-                            shadowOffset: { width: 0, height: 0 },
-                            shadowOpacity: 0.8,
-                            shadowRadius: 6,
                         }}
                     />
                     <Text style={{ color: COLORS.text, fontWeight: "800", fontSize: 16, letterSpacing: 0.3 }}>
@@ -197,11 +187,7 @@ function ToggleRow({
     });
     const trackBg = anim.interpolate({
         inputRange: [0, 1],
-        outputRange: ["rgba(78, 80, 88, 0.6)", accent],
-    });
-    const glowOpacity = anim.interpolate({
-        inputRange: [0, 1],
-        outputRange: [0, 0.5],
+        outputRange: ["#4E5058", accent],
     });
 
     return (
@@ -214,7 +200,7 @@ function ToggleRow({
                 justifyContent: "space-between",
                 paddingVertical: 12,
                 borderBottomWidth: 1,
-                borderBottomColor: "rgba(255, 255, 255, 0.04)",
+                borderBottomColor: "#262832",
             }}
         >
             <View style={{ flex: 1, paddingRight: 12 }}>
@@ -235,10 +221,6 @@ function ToggleRow({
                         borderRadius: 14,
                         backgroundColor: trackBg,
                         justifyContent: "center",
-                        shadowColor: accent,
-                        shadowOffset: { width: 0, height: 0 },
-                        shadowOpacity: glowOpacity,
-                        shadowRadius: 8,
                     }}
                 >
                     <Animated.View
@@ -248,11 +230,6 @@ function ToggleRow({
                             borderRadius: 12,
                             backgroundColor: "#FFFFFF",
                             transform: [{ translateX }],
-                            shadowColor: "#000",
-                            shadowOffset: { width: 0, height: 2 },
-                            shadowOpacity: 0.2,
-                            shadowRadius: 3,
-                            elevation: 3,
                         }}
                     />
                 </Animated.View>
@@ -383,10 +360,6 @@ function ChipRow({
                                 backgroundColor: active ? COLORS.accent : COLORS.inputBg,
                                 borderWidth: 1,
                                 borderColor: active ? COLORS.accent : COLORS.inputBorder,
-                                shadowColor: active ? COLORS.accent : "transparent",
-                                shadowOffset: { width: 0, height: 0 },
-                                shadowOpacity: active ? 0.5 : 0,
-                                shadowRadius: 6,
                             }}
                         >
                             <Text style={{ color: active ? "#FFFFFF" : COLORS.muted, fontSize: 12, fontWeight: "700" }}>
@@ -404,7 +377,6 @@ function ActionButton({
     title,
     onPress,
     color = COLORS.accent,
-    glow = COLORS.accentGlow,
 }: {
     title: string;
     onPress: () => void;
@@ -447,11 +419,6 @@ function ActionButton({
                     borderRadius: 11,
                     alignItems: "center",
                     marginTop: 8,
-                    shadowColor: glow,
-                    shadowOffset: { width: 0, height: 4 },
-                    shadowOpacity: 0.5,
-                    shadowRadius: 10,
-                    elevation: 6,
                 }}
             >
                 <Text style={{ color: "#FFFFFF", fontWeight: "800", fontSize: 14, letterSpacing: 0.5 }}>
@@ -548,13 +515,9 @@ function StatusPill({ label, active }: { label: string; active: boolean }) {
                 paddingHorizontal: 10,
                 paddingVertical: 5,
                 borderRadius: 14,
-                backgroundColor: active ? "rgba(35, 165, 90, 0.22)" : "rgba(255, 255, 255, 0.06)",
+                backgroundColor: active ? "#1F4732" : "#2B2D38",
                 borderWidth: 1,
-                borderColor: active ? COLORS.green : "rgba(255, 255, 255, 0.08)",
-                shadowColor: active ? COLORS.greenGlow : "transparent",
-                shadowOffset: { width: 0, height: 0 },
-                shadowOpacity: active ? 0.6 : 0,
-                shadowRadius: 8,
+                borderColor: active ? COLORS.green : "#383A47",
             }}
         >
             <Text style={{ color: active ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "800", letterSpacing: 0.5 }}>
@@ -643,7 +606,7 @@ function ModelDiscoveryPanel({
                                 paddingHorizontal: 11,
                                 paddingVertical: 5,
                                 borderRadius: 10,
-                                backgroundColor: "rgba(14, 165, 233, 0.22)",
+                                backgroundColor: "#153B52",
                                 borderWidth: 1,
                                 borderColor: "#0EA5E9",
                             }}
@@ -778,7 +741,7 @@ function ConnectedModelsPanel({
                                 paddingHorizontal: 11,
                                 paddingVertical: 5,
                                 borderRadius: 9,
-                                backgroundColor: "rgba(218, 55, 60, 0.22)",
+                                backgroundColor: "#4A1F24",
                             }}
                         >
                             <Text style={{ color: "#F87171", fontSize: 11, fontWeight: "800" }}>Clear Pool</Text>
@@ -791,7 +754,7 @@ function ConnectedModelsPanel({
                                 backgroundColor: COLORS.inputBg,
                                 borderRadius: 11,
                                 borderWidth: 1,
-                                borderColor: item.enabled ? "rgba(35, 165, 90, 0.45)" : COLORS.cardBorder,
+                                borderColor: item.enabled ? COLORS.green : COLORS.cardBorder,
                                 padding: 11,
                             }}
                         >
@@ -808,7 +771,7 @@ function ConnectedModelsPanel({
                                         paddingHorizontal: 11,
                                         paddingVertical: 6,
                                         borderRadius: 9,
-                                        backgroundColor: item.enabled ? "rgba(35, 165, 90, 0.22)" : "rgba(255, 255, 255, 0.06)",
+                                        backgroundColor: item.enabled ? "#1F4732" : "#2B2D38",
                                     }}
                                 >
                                     <Text style={{ color: item.enabled ? "#57F287" : COLORS.muted, fontSize: 11, fontWeight: "800" }}>
@@ -832,7 +795,7 @@ function ConnectedModelsPanel({
                                         paddingHorizontal: 11,
                                         paddingVertical: 6,
                                         borderRadius: 9,
-                                        backgroundColor: "rgba(218, 55, 60, 0.22)",
+                                        backgroundColor: "#4A1F24",
                                     }}
                                 >
                                     <Text style={{ color: "#F87171", fontSize: 11, fontWeight: "800" }}>Remove</Text>
@@ -962,9 +925,9 @@ function ServerTargetAndImagePanel({
     return (
         <View
             style={{
-                backgroundColor: "rgba(88, 101, 242, 0.08)",
+                backgroundColor: "#191C2B",
                 borderWidth: 1,
-                borderColor: "rgba(88, 101, 242, 0.28)",
+                borderColor: "#3B4275",
                 borderRadius: 13,
                 padding: 12,
                 marginVertical: 12,
@@ -1024,7 +987,7 @@ function ServerTargetAndImagePanel({
                                             paddingHorizontal: 11,
                                             paddingVertical: 8,
                                             borderRadius: 9,
-                                            backgroundColor: "rgba(35, 165, 90, 0.25)",
+                                            backgroundColor: "#1F4732",
                                             borderWidth: 1,
                                             borderColor: COLORS.green,
                                         }}
@@ -1039,7 +1002,7 @@ function ServerTargetAndImagePanel({
                                             paddingHorizontal: 11,
                                             paddingVertical: 8,
                                             borderRadius: 9,
-                                            backgroundColor: "rgba(88, 101, 242, 0.24)",
+                                            backgroundColor: "#262B52",
                                             borderWidth: 1,
                                             borderColor: COLORS.accent,
                                         }}
@@ -1056,7 +1019,7 @@ function ServerTargetAndImagePanel({
                                     paddingHorizontal: 11,
                                     paddingVertical: 8,
                                     borderRadius: 9,
-                                    backgroundColor: "rgba(168, 85, 247, 0.24)",
+                                    backgroundColor: "#352354",
                                     borderWidth: 1,
                                     borderColor: "#A855F7",
                                 }}
@@ -1085,9 +1048,9 @@ function ServerTargetAndImagePanel({
                                 paddingHorizontal: 11,
                                 paddingVertical: 7,
                                 borderRadius: 9,
-                                backgroundColor: "rgba(35, 165, 90, 0.2)",
+                                backgroundColor: "#1F4732",
                                 borderWidth: 1,
-                                borderColor: "rgba(35, 165, 90, 0.6)",
+                                borderColor: COLORS.green,
                             }}
                         >
                             <Text style={{ color: "#86EFAC", fontSize: 11, fontWeight: "800" }}>
@@ -1100,9 +1063,9 @@ function ServerTargetAndImagePanel({
                                 paddingHorizontal: 11,
                                 paddingVertical: 7,
                                 borderRadius: 9,
-                                backgroundColor: "rgba(88, 101, 242, 0.2)",
+                                backgroundColor: "#262B52",
                                 borderWidth: 1,
-                                borderColor: "rgba(88, 101, 242, 0.6)",
+                                borderColor: COLORS.accent,
                             }}
                         >
                             <Text style={{ color: "#C7D2FE", fontSize: 11, fontWeight: "800" }}>
@@ -1234,20 +1197,15 @@ export default function Settings() {
             contentContainerStyle={{ paddingBottom: 36 }}
             keyboardShouldPersistTaps="handled"
         >
-            {/* Animated Header Banner with Glassmorphism */}
+            {/* Animated Header Banner */}
             <View
                 style={{
                     margin: 14,
                     padding: 18,
-                    borderRadius: 18,
-                    backgroundColor: "rgba(23, 26, 41, 0.75)",
+                    borderRadius: 16,
+                    backgroundColor: "#171A29",
                     borderWidth: 1,
-                    borderColor: "rgba(88, 101, 242, 0.4)",
-                    shadowColor: COLORS.accentGlow,
-                    shadowOffset: { width: 0, height: 6 },
-                    shadowOpacity: 0.4,
-                    shadowRadius: 16,
-                    elevation: 10,
+                    borderColor: "#39406E",
                 }}
             >
                 <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
@@ -1265,14 +1223,20 @@ export default function Settings() {
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 7, marginTop: 14 }}>
                     <StatusPill label={`AFK: ${s.afk.isOn ? "ON" : "OFF"}`} active={s.afk.isOn} />
                     <StatusPill label={`RPC: ${s.rpc.enabled ? "ON" : "OFF"}`} active={s.rpc.enabled} />
-                    <StatusPill
-                        label={`AI DM: ${s.ai.dmMode.toUpperCase()}`}
-                        active={s.ai.dmMode !== "off"}
-                    />
-                    <StatusPill
-                        label={`AI SRV: ${s.ai.serverMode.toUpperCase()}`}
-                        active={s.ai.serverMode !== "off"}
-                    />
+                    {s.ai.enabled === false ? (
+                        <StatusPill label="AI: OFF" active={false} />
+                    ) : (
+                        <>
+                            <StatusPill
+                                label={`AI DM: ${s.ai.dmMode.toUpperCase()}`}
+                                active={s.ai.dmMode !== "off"}
+                            />
+                            <StatusPill
+                                label={`AI SRV: ${s.ai.serverMode.toUpperCase()}`}
+                                active={s.ai.serverMode !== "off"}
+                            />
+                        </>
+                    )}
                 </View>
             </View>
 
@@ -1296,10 +1260,6 @@ export default function Settings() {
                                 backgroundColor: active ? COLORS.accent : COLORS.cardBg,
                                 borderWidth: 1,
                                 borderColor: active ? COLORS.accent : COLORS.cardBorder,
-                                shadowColor: active ? COLORS.accentGlow : "transparent",
-                                shadowOffset: { width: 0, height: 0 },
-                                shadowOpacity: active ? 0.6 : 0,
-                                shadowRadius: 10,
                             }}
                         >
                             <Text style={{ color: active ? "#FFFFFF" : COLORS.muted, fontWeight: "800", fontSize: 13, letterSpacing: 0.5 }}>
@@ -1319,6 +1279,17 @@ export default function Settings() {
                             value={s.masterEnabled}
                             onValueChange={(v) => {
                                 s.masterEnabled = v;
+                                forceUpdate();
+                            }}
+                        />
+                        <ToggleRow
+                            label="Enable AI Section"
+                            subLabel="Master switch for all AI chat replies, /chrolo-ai, and /chrolo-img."
+                            value={s.ai.enabled !== false}
+                            accent={COLORS.purple}
+                            onValueChange={(v) => {
+                                s.ai.enabled = v;
+                                if (!v) clearAiBatches();
                                 forceUpdate();
                             }}
                         />
@@ -1574,7 +1545,7 @@ export default function Settings() {
                                             paddingVertical: 14,
                                             paddingHorizontal: 10,
                                             borderRadius: 13,
-                                            backgroundColor: active ? "rgba(0, 112, 209, 0.22)" : COLORS.inputBg,
+                                            backgroundColor: active ? "#133352" : COLORS.inputBg,
                                             borderWidth: 1.5,
                                             borderColor: active ? "#0070D1" : COLORS.inputBorder,
                                         }}
@@ -1657,7 +1628,7 @@ export default function Settings() {
                                             alignItems: "center",
                                             padding: 10,
                                             borderRadius: 11,
-                                            backgroundColor: active ? "rgba(255, 107, 129, 0.18)" : COLORS.inputBg,
+                                            backgroundColor: active ? "#3D2129" : COLORS.inputBg,
                                             borderWidth: 1.5,
                                             borderColor: active ? "#FF6B81" : COLORS.inputBorder,
                                         }}
@@ -1840,6 +1811,42 @@ export default function Settings() {
 
             {tab === "ai" && (
                 <>
+                    <GlassCard
+                        title="AI Section Master Control"
+                        subtitle={
+                            s.ai.enabled === false
+                                ? "Entire AI section is OFF. Auto-replies, /chrolo-ai, and /chrolo-img are paused (saved settings kept)."
+                                : "Turn off the entire AI section with one tap without losing your API keys, models, or channels."
+                        }
+                        accent={s.ai.enabled === false ? COLORS.danger : COLORS.purple}
+                    >
+                        <ToggleRow
+                            label="Enable AI Section"
+                            subLabel="Controls all AI message handlers, slash commands, and image generation."
+                            value={s.ai.enabled !== false}
+                            accent={COLORS.purple}
+                            onValueChange={(v) => {
+                                s.ai.enabled = v;
+                                if (!v) clearAiBatches();
+                                forceUpdate();
+                                showToast(v ? "AI section enabled" : "Entire AI section turned OFF");
+                            }}
+                        />
+                        <ActionButton
+                            title={s.ai.enabled === false ? "Turn On AI Section" : "Turn Off Entire AI Section"}
+                            color={s.ai.enabled === false ? COLORS.green : COLORS.danger}
+                            onPress={() => {
+                                const next = s.ai.enabled === false;
+                                s.ai.enabled = next;
+                                if (!next) clearAiBatches();
+                                forceUpdate();
+                                showToast(next ? "AI section turned ON" : "Entire AI section turned OFF");
+                            }}
+                        />
+                    </GlassCard>
+
+                    {s.ai.enabled !== false && (
+                        <>
                     <GlassCard
                         title="Fast Model (Primary)"
                         subtitle="Connect OpenAI, Gemini, Anthropic, Groq, OpenRouter, DeepSeek, Ollama, or any Base URL."
@@ -2482,6 +2489,8 @@ export default function Settings() {
                             />
                         </View>
                     </GlassCard>
+                        </>
+                    )}
                 </>
             )}
 
